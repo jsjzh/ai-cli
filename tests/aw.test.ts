@@ -22,6 +22,7 @@ import { classifyScreen } from '../src/utils/aw/screen';
 import { shellQuote } from '../src/utils/aw/shell';
 import { loadProjectRecord, saveProjectRecord } from '../src/utils/aw/store';
 import { bootstrapVersionDir, writeProjectSkeleton } from '../src/utils/aw/templates';
+import { displayWidth, truncateLabel } from '../src/utils/aw/text';
 import { DEFAULT_WATCHDOG_CONFIG, Inspection, ProjectRecord } from '../src/utils/aw/types';
 import { decide } from '../src/utils/aw/watchdog';
 import { isValidVersion } from '../src/utils/aw/workspace';
@@ -401,5 +402,21 @@ describe('aw doctor', () => {
     });
     expect(broken.ok).toBe(false);
     expect(broken.checks.find((c) => c.name === 'repo_path:api')?.status).toBe('error');
+  });
+});
+
+describe('aw option label truncation', () => {
+  it('computes display width for ascii and full-width chars', () => {
+    expect(displayWidth('abc')).toBe(3);
+    expect(displayWidth('中文')).toBe(4);
+    expect(displayWidth('a中b')).toBe(4);
+  });
+
+  it('truncates labels to the given display width', () => {
+    expect(truncateLabel('abcdef', 10)).toBe('abcdef');
+    expect(truncateLabel('abcdef', 4)).toBe('abc…');
+    expect(truncateLabel('中文中文中文', 5)).toBe('中文…');
+    expect(truncateLabel('中文中文中文', 4)).toBe('中…');
+    expect(truncateLabel('abc', 1)).toBe('…');
   });
 });

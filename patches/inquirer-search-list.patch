@@ -1,8 +1,16 @@
 diff --git a/dist/index.js b/dist/index.js
-index 87ebcd8ba7e36503569c648e686f17707b6f7b7d..4643003939318c162b6ff400a60c9164e32b7dab 100644
+index 87ebcd8ba7e36503569c648e686f17707b6f7b7d..92ac2cde356543a4cf7bc912e4bda55268204cf1 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -94,9 +94,8 @@ var SearchBox = (function (_super) {
+@@ -47,6 +47,7 @@ var SearchBox = (function (_super) {
+         _this.list = [];
+         _this.filterList = [];
+         _this.paginator = new Paginator();
++        _this.subscriptions = [];
+         var choices = _this.opt.choices;
+         if (!choices) {
+             _this.throwParamError("choices");
+@@ -94,9 +95,8 @@ var SearchBox = (function (_super) {
      };
      SearchBox.prototype.onEnd = function (state) {
          this.status = "answered";
@@ -14,11 +22,61 @@ index 87ebcd8ba7e36503569c648e686f17707b6f7b7d..4643003939318c162b6ff400a60c9164
          this.render();
          this.screen.done();
          this.done(state.value);
+@@ -128,18 +128,34 @@ var SearchBox = (function (_super) {
+         });
+         var allKey = events.keypress.filter(function (e) { return e.key.name === "o" && e.key.ctrl; });
+         var validation = this.handleSubmitEvents(events.line.map(this.getCurrentValue.bind(this)));
+-        validation.success.forEach(this.onEnd.bind(this));
+-        validation.error.forEach(this.onError.bind(this));
+-        upKey.forEach(this.onUpKey.bind(this));
+-        downKey.forEach(this.onDownKey.bind(this));
+-        allKey.takeUntil(validation.success).forEach(this.onAllKey.bind(this));
+-        events.keypress
++        this.subscriptions.push(validation.success.forEach(this.onEnd.bind(this)));
++        this.subscriptions.push(validation.error.forEach(this.onError.bind(this)));
++        this.subscriptions.push(upKey.takeUntil(validation.success).forEach(this.onUpKey.bind(this)));
++        this.subscriptions.push(downKey.takeUntil(validation.success).forEach(this.onDownKey.bind(this)));
++        this.subscriptions.push(allKey.takeUntil(validation.success).forEach(this.onAllKey.bind(this)));
++        this.subscriptions.push(events.keypress
+             .filter(function (e) { return !e.key.ctrl && !ignoreKeys.includes(e.key.name); })
+             .takeUntil(validation.success)
+-            .forEach(this.onKeyPress.bind(this));
++            .forEach(this.onKeyPress.bind(this)));
+         this.render();
+         return this;
+     };
++    SearchBox.prototype.dispose = function () {
++        for (var _i = 0, _a = this.subscriptions; _i < _a.length; _i++) {
++            var sub = _a[_i];
++            if (sub && typeof sub.dispose === 'function')
++                sub.dispose();
++            else if (sub && typeof sub.unsubscribe === 'function')
++                sub.unsubscribe();
++        }
++        this.subscriptions = [];
++    };
++    SearchBox.prototype.close = function () {
++        this.dispose();
++        if (this.screen && typeof this.screen.releaseCursor === 'function') {
++            this.screen.releaseCursor();
++        }
++    };
+     return SearchBox;
+ }(Base));
+ module.exports = SearchBox;
 diff --git a/src/index.ts b/src/index.ts
-index 0b36a3051e592cd40e377ae8bc2ea496e2bed8fd..d3e673095ca4d390aa95180db198257c3d2e47ce 100644
+index 0b36a3051e592cd40e377ae8bc2ea496e2bed8fd..07beed804fe27e50af92f0a37fbbe135590d5328 100644
 --- a/src/index.ts
 +++ b/src/index.ts
-@@ -108,9 +108,8 @@ class SearchBox extends Base {
+@@ -42,6 +42,7 @@ class SearchBox extends Base {
+ 	private list: Item[] = [];
+ 	private filterList: Item[] = [];
+ 	private paginator: Paginator = new Paginator();
++	private subscriptions: any[] = [];
+ 
+ 	constructor(...params: any[]) {
+ 		super(...params);
+@@ -108,9 +109,8 @@ class SearchBox extends Base {
  
  	onEnd(state: any) {
  		this.status = "answered";
@@ -30,3 +88,56 @@ index 0b36a3051e592cd40e377ae8bc2ea496e2bed8fd..d3e673095ca4d390aa95180db198257c
  		// Rerender prompt (and clean subline error)
  		this.render();
  
+@@ -155,21 +155,41 @@ class SearchBox extends Base {
+ 			events.line.map(this.getCurrentValue.bind(this))
+ 		);
+ 
+-		validation.success.forEach(this.onEnd.bind(this));
+-		validation.error.forEach(this.onError.bind(this));
+-		upKey.forEach(this.onUpKey.bind(this));
+-		downKey.forEach(this.onDownKey.bind(this));
+-		allKey.takeUntil(validation.success).forEach(this.onAllKey.bind(this));
+-		events.keypress
+-			.filter(
+-				(e: Event) => !e.key.ctrl && !ignoreKeys.includes(e.key.name)
+-			)
+-			.takeUntil(validation.success)
+-			.forEach(this.onKeyPress.bind(this));
++		this.subscriptions.push(
++			validation.success.forEach(this.onEnd.bind(this)),
++			validation.error.forEach(this.onError.bind(this)),
++			upKey.takeUntil(validation.success).forEach(this.onUpKey.bind(this)),
++			downKey
++				.takeUntil(validation.success)
++				.forEach(this.onDownKey.bind(this)),
++			allKey.takeUntil(validation.success).forEach(this.onAllKey.bind(this)),
++			events.keypress
++				.filter(
++					(e: Event) => !e.key.ctrl && !ignoreKeys.includes(e.key.name)
++				)
++				.takeUntil(validation.success)
++				.forEach(this.onKeyPress.bind(this))
++		);
+ 
+ 		this.render();
+ 		return this;
+ 	}
++
++	dispose() {
++		for (const sub of this.subscriptions) {
++			if (sub && typeof sub.dispose === "function") sub.dispose();
++			else if (sub && typeof sub.unsubscribe === "function")
++				sub.unsubscribe();
++		}
++		this.subscriptions = [];
++	}
++
++	close() {
++		this.dispose();
++		if (this.screen && typeof this.screen.releaseCursor === "function") {
++			this.screen.releaseCursor();
++		}
++	}
+ }
+ 
+ export = SearchBox;

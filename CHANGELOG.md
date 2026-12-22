@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.8] - 2026-12-22
+
+### BUG 修复
+
+- **aw**: 交互式选择项目 / 版本时按终端显示宽度截断长描述，选中后只回显 ID，避免选项换行错位
+- **input**: 修补 `inquirer-search-list` 按键监听泄漏——提示结束后释放 keypress 订阅并在关闭时清理，修复多级交互后出现 `MaxListenersExceededWarning` 及旧选项重复渲染
+
 ## [1.2.7] - 2026-12-22
 
 ### BUG 修复

@@ -6,7 +6,7 @@ settings:
 
 patchedDependencies:
   inquirer-search-list:
-    hash: fb20df4fb6b942320c07ab66359c4757fddf94e17b330aaf933d74a0ba0e581e
+    hash: 0b875757edccb2adea08b712afd27d59f554da2d783d37c55310646ab90be2eb
     path: patches/inquirer-search-list.patch
 
 importers:
@@ -21,7 +21,7 @@ importers:
         version: 8.2.7(@types/node@20.19.43)
       inquirer-search-list:
         specifier: ^1.2.6
-        version: 1.2.6(patch_hash=fb20df4fb6b942320c07ab66359c4757fddf94e17b330aaf933d74a0ba0e581e)
+        version: 1.2.6(patch_hash=0b875757edccb2adea08b712afd27d59f554da2d783d37c55310646ab90be2eb)
       nanospinner:
         specifier: ^1.2.2
         version: 1.2.2
@@ -2174,7 +2174,7 @@ snapshots:
 
   inherits@2.0.4: {}
 
-  inquirer-search-list@1.2.6(patch_hash=fb20df4fb6b942320c07ab66359c4757fddf94e17b330aaf933d74a0ba0e581e):
+  inquirer-search-list@1.2.6(patch_hash=0b875757edccb2adea08b712afd27d59f554da2d783d37c55310646ab90be2eb):
     dependencies:
       chalk: 2.3.0
       figures: 2.0.0

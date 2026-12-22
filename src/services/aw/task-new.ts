@@ -14,6 +14,7 @@ import {
 } from '../../utils/aw/store';
 import { buildTaskPlans, sectionsForRepoIds } from '../../utils/aw/task';
 import { bootstrapVersionDir } from '../../utils/aw/templates';
+import { truncateLabel } from '../../utils/aw/text';
 import { REPO_ROLE_LABELS } from '../../utils/aw/types';
 import { isValidVersion, requireWorkspace } from '../../utils/aw/workspace';
 
@@ -30,7 +31,11 @@ export default async function taskNew(): Promise<void> {
       type: 'search-list',
       name: 'projectId',
       message: '选择项目',
-      choices: projects.map((p) => ({ name: `${p.id} - ${p.description}`, value: p.id })),
+      choices: projects.map((p) => ({
+        name: truncateLabel(`${p.id} - ${p.description}`),
+        value: p.id,
+        short: p.id,
+      })),
     },
   ]);
   const project = loadProjectRecord(workspace, String(projectId));

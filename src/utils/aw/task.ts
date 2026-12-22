@@ -7,6 +7,7 @@ import { LaunchPlan, buildPlan } from './launch';
 import { listProjectRecords, loadProjectRecord } from './store';
 import { ProjectRecord, TaskRecord } from './types';
 import { versionDir } from './paths';
+import { truncateLabel } from './text';
 
 export interface TaskContext {
   project: ProjectRecord;
@@ -118,7 +119,11 @@ export async function resolveTaskTarget(
         type: 'search-list',
         name: 'projectId',
         message: '选择项目',
-        choices: projects.map((p) => ({ name: `${p.id} - ${p.description}`, value: p.id })),
+        choices: projects.map((p) => ({
+          name: truncateLabel(`${p.id} - ${p.description}`),
+          value: p.id,
+          short: p.id,
+        })),
       },
     ]);
     projectId = String(answer.projectId);
@@ -137,8 +142,9 @@ export async function resolveTaskTarget(
         name: 'version',
         message: '选择版本',
         choices: project.tasks.map((t) => ({
-          name: `${t.version} - ${t.description}`,
+          name: truncateLabel(`${t.version} - ${t.description}`),
           value: t.version,
+          short: t.version,
         })),
       },
     ]);

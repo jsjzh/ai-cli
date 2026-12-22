@@ -5,6 +5,7 @@ import pc from 'picocolors';
 import { run } from '../../utils/exec';
 import { expandHome } from '../../utils/aw/paths';
 import { listProjectRecords, loadProjectRecord, saveProjectRecord } from '../../utils/aw/store';
+import { truncateLabel } from '../../utils/aw/text';
 import { REPO_ROLES, REPO_ROLE_LABELS, RepoRecord, RepoRole } from '../../utils/aw/types';
 import { requireWorkspace } from '../../utils/aw/workspace';
 
@@ -46,8 +47,9 @@ export default async function projectAdd(): Promise<void> {
       name: 'projectId',
       message: '选择要添加仓库的项目',
       choices: projects.map((p) => ({
-        name: `${p.id} - ${p.description}`,
+        name: truncateLabel(`${p.id} - ${p.description}`),
         value: p.id,
+        short: p.id,
       })),
     },
   ]);
