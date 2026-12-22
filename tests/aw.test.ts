@@ -21,7 +21,11 @@ import { summarizeRollout } from '../src/utils/aw/rollout';
 import { classifyScreen } from '../src/utils/aw/screen';
 import { shellQuote } from '../src/utils/aw/shell';
 import { loadProjectRecord, saveProjectRecord } from '../src/utils/aw/store';
-import { bootstrapVersionDir, writeProjectSkeleton } from '../src/utils/aw/templates';
+import {
+  bootstrapVersionDir,
+  projectTemplateRoot,
+  writeProjectSkeleton,
+} from '../src/utils/aw/templates';
 import { displayWidth, truncateLabel } from '../src/utils/aw/text';
 import { DEFAULT_WATCHDOG_CONFIG, Inspection, ProjectRecord } from '../src/utils/aw/types';
 import { decide } from '../src/utils/aw/watchdog';
@@ -134,8 +138,23 @@ describe('aw templates and project records', () => {
     expect(agents).not.toContain('TODO 版本');
     const readme = fs.readFileSync(path.join(dir, 'README.md'), 'utf8');
     expect(readme).toContain('新版本目标');
+    expect(readme).toContain('demo 1.2.1');
+    expect(readme).not.toContain('<version>');
+    expect(readme).not.toContain('<description>');
     const mode = fs.statSync(path.join(dir, '任务通讯')).mode & 0o777;
     expect(mode).toBe(0o700);
+  });
+
+  it('keeps CLI tooling out of built-in templates', () => {
+    const root = projectTemplateRoot();
+    const walk = (dir: string): string[] =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const full = path.join(dir, entry.name);
+        return entry.isDirectory() ? walk(full) : [full];
+      });
+    for (const file of walk(root)) {
+      expect(fs.readFileSync(file, 'utf8'), file).not.toMatch(/cli aw|agent-workspace|\.aw\//);
+    }
   });
 
   it('round-trips project records', () => {

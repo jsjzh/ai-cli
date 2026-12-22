@@ -145,7 +145,7 @@ export function renderProjectSection(entry: SectionEntry, threadId = '', session
     '',
     `1. 项目目录：${entry.cwd ?? ''}`,
     `2. codex cli session: ${threadId || entry.threadId || 'TODO'}`,
-    `3. iTerm2 session UUID: ${sessionUuid || entry.sessionUuid || '由 `cli aw pane` 自动登记'}`,
+    `3. iTerm2 session UUID: ${sessionUuid || entry.sessionUuid || 'TODO'}`,
   ];
   if (role !== 'main') {
     lines.push(

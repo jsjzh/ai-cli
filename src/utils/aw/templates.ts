@@ -45,10 +45,15 @@ export function replacePlaceholders(text: string, values: PlaceholderValues): st
   return out;
 }
 
-function replacePlaceholdersInDir(dir: string, values: PlaceholderValues): void {
+function replacePlaceholdersInDir(
+  dir: string,
+  values: PlaceholderValues,
+  exclude: string[] = [],
+): void {
   const walk = (current: string): void => {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name);
+      if (current === dir && exclude.includes(entry.name)) continue;
       if (entry.isDirectory()) {
         walk(full);
         continue;
@@ -79,44 +84,10 @@ export function writeProjectSkeleton(
     throw new Error(`项目目录已存在：${target}`);
   }
   copyDirRecursive(root, target);
-  replacePlaceholdersInDir(target, { project, description });
+  // _template 保留原始占位符，等创建版本时再按目标版本填充。
+  replacePlaceholdersInDir(target, { project, description }, ['_template']);
   fs.mkdirSync(projectVersionsDir(workspace, project), { recursive: true });
   return target;
-}
-
-export function renderVersionReadme(
-  project: string,
-  version: string,
-  description: string,
-  date: string = todayDateString(),
-): string {
-  return `# ${project} ${version}
-
-- 主题：${description}
-- 状态：需求规划中
-- 最近更新：${date}
-
-## 目标
-
-${description}
-
-## 文档入口
-
-- [需求文档](需求文档/README.md)（唯一有效产品基线，仅用户可写）
-- [技术方案](技术方案/README.md)
-- [任务通讯](任务通讯/README.md)
-- [验收记录](验收记录/README.md)
-- [上线准备](上线准备/README.md)
-
-## 关键口径
-
-- 接口契约以 Apifox 为准。
-- 需求文档只由用户维护；技术方案由主 Agent 与用户确认后执行。
-
-## 最近更新
-
-- ${date}：由 \`cli aw task new\` 从 \`_template/\` 初始化版本目录。
-`;
 }
 
 /** 从 `<project>/_template/` 复制出版本目录，并替换占位符。 */
@@ -134,8 +105,6 @@ export function bootstrapVersionDir(
   }
   copyDirRecursive(src, dst);
   replacePlaceholdersInDir(dst, { project, version, description });
-  const readme = path.join(dst, 'README.md');
-  fs.writeFileSync(readme, renderVersionReadme(project, version, description), 'utf8');
   try {
     fs.chmodSync(path.join(dst, '任务通讯'), 0o700);
   } catch {

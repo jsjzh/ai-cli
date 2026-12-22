@@ -8,9 +8,9 @@
 ## 新建与下发
 
 1. 在当前版本 `任务通讯/` 下创建 `<YYYY-MM-DD>-<主题>/`，复制 `任务包模板/` 的内容。
-2. 填写内部 `README.md` 元信息和 `brief.md`，保持 `report.md` 为空白回执。
-3. 创建中性临时路径 `/tmp/<project>-handoff/<version>/<YYYY-MM-DD>-<主题>/`，只把 `brief.md` 和空白 `report.md` 复制进去。
-4. 只向子 Agent 提供该中性临时路径。子 Agent 仅阅读自己的仓库、当前任务包和任务中指定的 Apifox 契约，不查找其他本地文档，也不得把任务包外的路径写入项目仓库。
-5. 子 Agent 完成后在临时目录的 `report.md` 填写回执。主 Agent 核对结果后把回执同步回当前版本任务目录，并删除临时副本。
+2. 填写内部 `README.md` 的元信息和 `brief.md`，保持 `report.md` 为空白回执。
+3. 创建中性临时路径 `/tmp/<project>-handoff/<version>/<YYYY-MM-DD>-<主题>/`，只把 `brief.md` 和空白 `report.md` 复制进去；内部 `README.md` 不随任务下发。
+4. 只向子 Agent 提供该中性临时路径。子 Agent 只读自己的仓库、当前任务包和任务指定的 Apifox 契约，不查找任务包以外的本地文档，也不把任务包外的路径写入项目仓库。
+5. 子 Agent 完成后在临时目录的 `report.md` 填写回执；主 Agent 核对后把回执同步回当前版本任务目录，清理临时副本。
 
-内部 `README.md` 不随任务下发；禁止通过软连接或硬链接把私有文档挂进项目仓库。
+禁止使用软连接或硬链接把私有文档或任务包挂进项目仓库。

@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.9] - 2026-12-22
+
+### 功能补全
+
+- **aw templates**: 重写内置项目模板（`templates/aw/project`）——`README.md` 只描述项目，`AGENTS.md` 只约定人与 Agent 的协作；移除 `cli aw`、私有 workspace 路径等与项目开发无关的说明
+- **aw**: 版本目录的 `README.md` 改由 `_template/README.md` 占位符渲染（不再用硬编码文案覆盖）；创建项目时不再替换 `_template/` 内的占位符
+
 ## [1.2.8] - 2026-12-22
 
 ### BUG 修复
