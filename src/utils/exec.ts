@@ -48,6 +48,33 @@ export function spawn(
   return result.stdout as Buffer | string;
 }
 
+export interface RunResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+export interface RunOptions {
+  cwd?: string;
+  timeout?: number;
+  input?: string;
+  inheritStdin?: boolean;
+}
+
+/** 静默执行（不打日志、非 0 不抛错），用于 osascript / ps / sqlite3 / launchctl 等调用。 */
+export function run(command: string, args: string[], options: RunOptions = {}): RunResult {
+  const common = { encoding: 'utf8' as const, cwd: options.cwd, timeout: options.timeout };
+  const result = options.inheritStdin
+    ? spawnSync(command, args, { ...common, stdio: ['inherit', 'pipe', 'pipe'] })
+    : spawnSync(command, args, { ...common, input: options.input });
+  if (result.error) throw result.error;
+  return {
+    status: result.status,
+    stdout: String(result.stdout ?? ''),
+    stderr: String(result.stderr ?? ''),
+  };
+}
+
 export function getErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);

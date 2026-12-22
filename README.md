@@ -81,6 +81,28 @@ try { execSync('uv sync', { stdio: 'inherit' }); } catch {}
 | `deploy` | 交互式选择应用/流水线/分支，触发 Souche DevOps 构建部署       |
 | `sync`   | 分批同步 package.json 中的依赖到内部 npm 仓库，自动切换 Node 版本 |
 
+### aw - Agent Workspace 任务编排
+
+管理 agent-workspace 的目录与仓库元数据，并在 iTerm2 当前窗口的 tab 里按布局拉起 Codex 会话（单仓库只起子 Agent；多仓库 main-top：主 Agent 顶部整行，子 Agent 在下）。
+
+| 命令 | 说明 |
+| --- | --- |
+| `project init` | 从内置模板新建项目（`AGENTS.md`、`README.md`、`common/`、`_template/`、`versions/`） |
+| `project list` | 列出项目及已登记的仓库（ID / 角色 / 路径 / 默认分支 / 端口） |
+| `project add` | 给项目登记仓库（路径自动探测默认分支，可选端口） |
+| `task new` | 选项目 → 输入版本号 → 选仓库 → 写目标，复制 `_template/` 新建版本并拉起 iTerm 分屏 |
+| `task list [--all]` | 列出在册 Agent、父子关系、状态与 bind 情况 |
+| `task open [p/v]` | 在当前 iTerm 窗口新 tab 重新拉起版本分屏（已 bind 的用 `codex resume`） |
+| `task add [p/v]` | 给已有版本追加仓库（单仓库升多仓库时重建 main-top） |
+| `start` / `stop` | 启动 / 停止 429 自动续跑看护（launchd `com.wireless.agent-watchdog`） |
+| `config [path]` | 查看 / 配置 workspace 目录（保存在 `~/.aiclirc` 的 `aw.workspace`） |
+| `doctor` | 体检 workspace 元数据、AGENTS.md、registry、iTerm/launchd 一致性 |
+| `pane` / `bind` / `check` | 内部命令：记录 iTerm session、绑定 Codex thread、看护巡检 |
+
+- 项目与版本元数据保存在 `<workspace>/.aw/projects/<project>.json`，运行态（registry / state / logs / panes）在 `~/.aw/`。
+- 版本 `AGENTS.md` 的 `## 项目` 小节由 `task new` / `task add` / `bind` 自动维护，记录每个 Agent 的目录、Codex thread 与 iTerm2 session UUID。
+- 429 判定沿用「优先看 rollout 的 task_started/task_complete/turn_aborted 事件 + 屏幕证据」的口径，按退避与日/轮预算自动补发续跑，不检查任务产物。
+
 ### stats - 调用统计
 
 记录本机 `cli` 的历史调用次数（总数 + 各命令明细）。
@@ -102,7 +124,8 @@ try { execSync('uv sync', { stdio: 'inherit' }); } catch {}
 
 ## 数据存储
 
-- CLI 全局配置：`~/.aiclirc`（含 SSH 配置、Deploy token/绑定、调用统计等）
+- CLI 全局配置：`~/.aiclirc`（含 SSH 配置、Deploy token/绑定、调用统计、aw workspace 等）
+- aw 运行态（registry / state / config / logs / panes）：`~/.aw/`
 - SSH 密钥文件：`~/.ssh/`
 - SSH 客户端配置：`~/.ssh/config`
 

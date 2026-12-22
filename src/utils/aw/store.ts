@@ -1,0 +1,222 @@
+import fs from 'fs';
+import path from 'path';
+import {
+  awRuntimeDir,
+  homeDir,
+  lockPath,
+  logsDir,
+  panesDir,
+  projectRecordPath,
+  projectsRecordDir,
+  registryPath,
+  statePath,
+  watchdogConfigPath,
+  watchdogLogPath,
+} from './paths';
+import {
+  AgentRecord,
+  DEFAULT_WATCHDOG_CONFIG,
+  PaneRecord,
+  ProjectRecord,
+  RegistryData,
+  StateData,
+  WatchdogConfig,
+} from './types';
+
+export function readJsonFile<T>(file: string, fallback: T): T {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function writeJsonFile(file: string, data: unknown): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmp, file);
+}
+
+export function ensureRuntime(home: string = homeDir()): void {
+  for (const dir of [awRuntimeDir(home), logsDir(home), panesDir(home)]) {
+    fs.mkdirSync(dir, { recursive: true });
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      // ignore
+    }
+  }
+  if (!fs.existsSync(registryPath(home))) {
+    writeJsonFile(registryPath(home), { version: 1, agents: {} });
+  }
+  if (!fs.existsSync(statePath(home))) {
+    writeJsonFile(statePath(home), { version: 1, agents: {} });
+  }
+  if (!fs.existsSync(watchdogConfigPath(home))) {
+    writeJsonFile(watchdogConfigPath(home), DEFAULT_WATCHDOG_CONFIG);
+  }
+}
+
+export function loadRegistry(home: string = homeDir()): RegistryData {
+  const data = readJsonFile<RegistryData>(registryPath(home), { version: 1, agents: {} });
+  return {
+    version: 1,
+    agents: (data && typeof data.agents === 'object' && data.agents) || {},
+  };
+}
+
+export function saveRegistry(registry: RegistryData, home: string = homeDir()): void {
+  writeJsonFile(registryPath(home), registry);
+}
+
+export function upsertAgent(agent: AgentRecord, home: string = homeDir()): AgentRecord {
+  const registry = loadRegistry(home);
+  const old = registry.agents[agent.agentId];
+  const merged: AgentRecord = {
+    ...(old ?? {}),
+    ...agent,
+    registeredAt: old?.registeredAt ?? Date.now() / 1000,
+    updatedAt: Date.now() / 1000,
+  };
+  registry.agents[agent.agentId] = merged;
+  saveRegistry(registry, home);
+  return merged;
+}
+
+export function removeAgent(agentId: string, home: string = homeDir()): boolean {
+  const registry = loadRegistry(home);
+  if (!registry.agents[agentId]) return false;
+  delete registry.agents[agentId];
+  saveRegistry(registry, home);
+  const state = loadState(home);
+  delete state.agents[agentId];
+  saveState(state, home);
+  deletePane(agentId, home);
+  return true;
+}
+
+export function panePath(agentId: string, home: string = homeDir()): string {
+  return path.join(panesDir(home), `${agentId}.json`);
+}
+
+export function savePane(record: PaneRecord, home: string = homeDir()): void {
+  ensureRuntime(home);
+  writeJsonFile(panePath(record.agentId, home), record);
+}
+
+export function loadPane(agentId: string, home: string = homeDir()): PaneRecord | null {
+  const file = panePath(agentId, home);
+  if (!fs.existsSync(file)) return null;
+  return readJsonFile<PaneRecord | null>(file, null);
+}
+
+export function deletePane(agentId: string, home: string = homeDir()): void {
+  try {
+    fs.unlinkSync(panePath(agentId, home));
+  } catch {
+    // ignore
+  }
+}
+
+export function listPanes(home: string = homeDir()): PaneRecord[] {
+  const dir = panesDir(home);
+  ensureRuntime(home);
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith('.json'))
+    .map((name) => readJsonFile<PaneRecord | null>(path.join(dir, name), null))
+    .filter((record): record is PaneRecord => Boolean(record && record.agentId));
+}
+
+export function loadState(home: string = homeDir()): StateData {
+  const data = readJsonFile<StateData>(statePath(home), { version: 1, agents: {} });
+  return {
+    version: 1,
+    agents: (data && typeof data.agents === 'object' && data.agents) || {},
+  };
+}
+
+export function saveState(state: StateData, home: string = homeDir()): void {
+  writeJsonFile(statePath(home), state);
+}
+
+export function loadWatchdogConfig(home: string = homeDir()): WatchdogConfig {
+  const saved = readJsonFile<Partial<WatchdogConfig>>(watchdogConfigPath(home), {});
+  return { ...DEFAULT_WATCHDOG_CONFIG, ...(saved || {}) };
+}
+
+export function isoNow(): string {
+  return new Date().toISOString();
+}
+
+export function logEvent(event: string, fields: Record<string, unknown> = {}, home?: string): void {
+  try {
+    const h = home ?? homeDir();
+    ensureRuntime(h);
+    const record = { ts: isoNow(), event, ...fields };
+    fs.appendFileSync(watchdogLogPath(h), JSON.stringify(record) + '\n', 'utf8');
+  } catch {
+    // 日志失败不影响主流程
+  }
+}
+
+export function acquireLock(home: string = homeDir(), staleSeconds = 120): boolean {
+  ensureRuntime(home);
+  const file = lockPath(home);
+  try {
+    const stat = fs.statSync(file);
+    if (Date.now() - stat.mtimeMs > staleSeconds * 1000) {
+      fs.unlinkSync(file);
+    }
+  } catch {
+    // 不存在锁文件
+  }
+  try {
+    const fd = fs.openSync(file, 'wx');
+    fs.writeSync(fd, String(process.pid));
+    fs.closeSync(fd);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function releaseLock(home: string = homeDir()): void {
+  try {
+    fs.unlinkSync(lockPath(home));
+  } catch {
+    // ignore
+  }
+}
+
+export function listProjectRecords(workspace: string): ProjectRecord[] {
+  const dir = projectsRecordDir(workspace);
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith('.json'))
+    .map((name) => readJsonFile<ProjectRecord | null>(path.join(dir, name), null))
+    .filter((record): record is ProjectRecord => Boolean(record && record.id))
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+export function loadProjectRecord(workspace: string, project: string): ProjectRecord | null {
+  const file = projectRecordPath(workspace, project);
+  if (!fs.existsSync(file)) return null;
+  const record = readJsonFile<ProjectRecord | null>(file, null);
+  if (!record) return null;
+  return {
+    schemaVersion: 1,
+    id: record.id,
+    description: record.description ?? '',
+    createdAt: record.createdAt ?? '',
+    repos: Array.isArray(record.repos) ? record.repos : [],
+    tasks: Array.isArray(record.tasks) ? record.tasks : [],
+  };
+}
+
+export function saveProjectRecord(workspace: string, record: ProjectRecord): void {
+  writeJsonFile(projectRecordPath(workspace, record.id), record);
+}

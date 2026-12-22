@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.2.6] - 2026-12-22
+
+### 功能补全
+
+- **aw**: 新增 `cli aw` 任务编排能力（从原 workspace 插件 `agent-watchdog` 全量 TS 重写迁入）：
+  - `project init|list|add`：内置项目模板（`common/`、`_template/`、`versions/`、`AGENTS.md`、`README.md`），项目与仓库元数据存于 `<workspace>/.aw/projects/<project>.json`
+  - `task new|list|open|add`：交互式选项目/版本/仓库，从 `_template/` 初始化版本，在当前 iTerm 窗口新 tab 按 main-top 布局拉起分屏（单仓库不建主 Agent），并自动维护版本 `AGENTS.md` 的 `## 项目` 小节
+  - `start|stop`：通过 launchd 管理 429 自动续跑看护；`config` 管理 `~/.aiclirc` 的 `aw.workspace`；`doctor` 体检元数据与运行态一致性
+  - 看护运行态迁至 `~/.aw/`（registry / state / config / logs / panes），保留 `pane` / `bind` / `check` 内部命令
+
 ## [1.2.5] - 2026-10-18
 
 ### 功能补全

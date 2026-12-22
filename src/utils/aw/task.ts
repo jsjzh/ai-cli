@@ -1,0 +1,150 @@
+import fs from 'fs';
+import path from 'path';
+import inquirer from 'inquirer';
+import pc from 'picocolors';
+import { ProjectEntry, SectionEntry, agentIdFor, parseProjectEntries } from './agents';
+import { LaunchPlan, buildPlan } from './launch';
+import { listProjectRecords, loadProjectRecord } from './store';
+import { ProjectRecord, TaskRecord } from './types';
+import { versionDir } from './paths';
+
+export interface TaskContext {
+  project: ProjectRecord;
+  task: TaskRecord;
+  versionDir: string;
+  entries: Record<string, ProjectEntry>;
+}
+
+export function resolveTaskContext(
+  workspace: string,
+  projectId: string,
+  version: string,
+): TaskContext | null {
+  const project = loadProjectRecord(workspace, projectId);
+  if (!project) return null;
+  const task = project.tasks.find((t) => t.version === version);
+  if (!task) return null;
+  const dir = versionDir(workspace, projectId, version);
+  return { project, task, versionDir: dir, entries: {} };
+}
+
+export function readTaskEntries(versionPath: string): Record<string, ProjectEntry> {
+  const agentsFile = path.join(versionPath, 'AGENTS.md');
+  if (!fs.existsSync(agentsFile)) return {};
+  return parseProjectEntries(fs.readFileSync(agentsFile, 'utf8'));
+}
+
+export function sectionKey(entry: { role: string; repoId?: string }): string {
+  return entry.repoId || entry.role;
+}
+
+/** 根据项目记录里的仓库与版本目录生成本次的 agent 小节（多仓库时含 main）。 */
+export function sectionsForRepoIds(
+  project: ProjectRecord,
+  repoIds: string[],
+  versionPath: string,
+): SectionEntry[] {
+  const sections: SectionEntry[] = [];
+  if (repoIds.length > 1) {
+    sections.push({ role: 'main', repoId: '', cwd: versionPath });
+  }
+  for (const repoId of repoIds) {
+    const repo = project.repos.find((r) => r.id === repoId);
+    if (!repo) continue;
+    sections.push({
+      role: repo.role,
+      repoId: repo.id,
+      cwd: repo.path,
+      port: repo.port,
+    });
+  }
+  return sections;
+}
+
+export interface BuildPlanOptions {
+  threadIdByKey?: Record<string, string>;
+  newSession?: boolean;
+  /** 该版本是否多仓库（多仓库时子 Agent 挂到 main 下）。 */
+  isMultiRepo?: boolean;
+}
+
+export function buildTaskPlans(
+  project: ProjectRecord,
+  version: string,
+  versionPath: string,
+  sections: SectionEntry[],
+  options: BuildPlanOptions = {},
+): LaunchPlan[] {
+  const multiRepo = options.isMultiRepo ?? sections.some((s) => s.role !== 'main');
+  const mainAgentId = agentIdFor(project.id, version, 'main');
+  return sections.map((section) => {
+    const repoId = section.repoId ?? '';
+    const key = sectionKey(section);
+    const threadId = options.newSession ? '' : (options.threadIdByKey?.[key] ?? '');
+    return buildPlan({
+      project: project.id,
+      version,
+      repoId,
+      role: section.role,
+      cwd: section.cwd ?? '',
+      parentId: section.role === 'main' ? null : multiRepo ? mainAgentId : null,
+      threadId,
+      versionDir: versionPath,
+    });
+  });
+}
+
+/** 解析 `<project>/<version>`；未提供时交互式选择。 */
+export async function resolveTaskTarget(
+  workspace: string,
+  positional: string[],
+): Promise<{ project: ProjectRecord; task: TaskRecord } | null> {
+  let projectId: string;
+  let version: string | undefined;
+  const raw = positional[0];
+  if (raw) {
+    const [p, v] = raw.split('/');
+    if (!p || !v) throw new Error('目标格式应为 <project>/<version>');
+    projectId = p;
+    version = v;
+  } else {
+    const projects = listProjectRecords(workspace).filter((p) => p.tasks.length > 0);
+    if (projects.length === 0) {
+      console.log(pc.yellow('还没有已创建的版本，先执行 cli aw task new。'));
+      return null;
+    }
+    const answer = await inquirer.prompt([
+      {
+        type: 'search-list',
+        name: 'projectId',
+        message: '选择项目',
+        choices: projects.map((p) => ({ name: `${p.id} - ${p.description}`, value: p.id })),
+      },
+    ]);
+    projectId = String(answer.projectId);
+  }
+
+  const project = loadProjectRecord(workspace, projectId);
+  if (!project) throw new Error(`找不到项目记录：${projectId}`);
+  if (!version) {
+    if (project.tasks.length === 0) {
+      console.log(pc.yellow(`项目 ${project.id} 还没有版本，先执行 cli aw task new。`));
+      return null;
+    }
+    const answer = await inquirer.prompt([
+      {
+        type: 'search-list',
+        name: 'version',
+        message: '选择版本',
+        choices: project.tasks.map((t) => ({
+          name: `${t.version} - ${t.description}`,
+          value: t.version,
+        })),
+      },
+    ]);
+    version = String(answer.version);
+  }
+  const task = project.tasks.find((t) => t.version === version);
+  if (!task) throw new Error(`找不到版本记录：${projectId}/${version}`);
+  return { project, task };
+}

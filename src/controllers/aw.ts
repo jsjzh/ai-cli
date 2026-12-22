@@ -1,0 +1,208 @@
+import inquirer from 'inquirer';
+import bind from '../services/aw/bind';
+import check from '../services/aw/check';
+import config from '../services/aw/config';
+import doctor from '../services/aw/doctor';
+import pane from '../services/aw/pane';
+import projectAdd from '../services/aw/project-add';
+import projectInit from '../services/aw/project-init';
+import projectList from '../services/aw/project-list';
+import start from '../services/aw/start';
+import stop from '../services/aw/stop';
+import taskAdd from '../services/aw/task-add';
+import taskList from '../services/aw/task-list';
+import taskNew from '../services/aw/task-new';
+import taskOpen from '../services/aw/task-open';
+
+export const AW_HELP = `Agent Workspace 任务编排（aw）:
+  project init          新建项目（从内置模板复制 project 骨架）
+  project list          列出已有项目及其登记仓库
+  project add           给项目登记一个仓库（路径 / 角色 / 默认分支 / 端口）
+  task new              选项目 → 输入版本号 → 选仓库 → 写目标，并拉起 iTerm tab 分屏
+  task list [--all]     列出在册 Agent 及其父子关系与状态
+  task open [p/v]       重新拉起某个版本的 iTerm tab 分屏
+  task add [p/v]        给已有版本追加仓库（必要时重建 main-top 布局）
+  start / stop          启动 / 停止 429 看护服务（launchd）
+  config [path]         查看或配置 workspace 目录（保存在 ~/.aiclirc 的 aw.workspace）
+  doctor                体检 workspace 与 aw 元数据、AGENTS.md、registry 是否一致
+
+内部命令（由工具/会话自动调用）:
+  pane                  记录当前 iTerm2 session UUID 与 tty
+  bind                  绑定当前 Codex thread 到 agent
+  check [--dry-run]     巡检在册 Agent（launchd 定时调用）
+
+示例:
+  cli aw project init
+  cli aw project add
+  cli aw task new
+  cli aw task list
+  cli aw start
+  cli aw doctor
+`;
+
+const PROJECT_HELP = `aw project 子命令:
+  init    新建项目（内置模板：AGENTS.md README.md common/ _template/ versions/）
+  list    列出项目及登记的仓库
+  add     给项目登记仓库
+
+示例:
+  cli aw project init
+  cli aw project add
+  cli aw project list
+`;
+
+const TASK_HELP = `aw task 子命令:
+  new            新建版本：选项目 → 版本号 → 仓库 → 目标；在 iTerm 当前窗口新 tab 拉起分屏
+  list [--all]   列出在册 Agent、父子关系与状态
+  open [p/v]     重新拉起版本分屏（已 bind 的 thread 用 codex resume）
+  add [p/v]      给已有版本追加仓库
+
+示例:
+  cli aw task new
+  cli aw task list
+  cli aw task open im-assistant/1.2.0
+  cli aw task add im-assistant/1.2.0
+`;
+
+async function projectController(args: string[]): Promise<void> {
+  const [action, ...rest] = args;
+  if (!action) {
+    const { picked } = await inquirer.prompt([
+      {
+        type: 'search-list',
+        name: 'picked',
+        message: '请选择 project 操作',
+        choices: [
+          { name: '1. init - 新建项目', value: 'init' },
+          { name: '2. list - 列出项目', value: 'list' },
+          { name: '3. add - 登记仓库', value: 'add' },
+        ],
+      },
+    ]);
+    return projectController([picked, ...rest]);
+  }
+  if (action === '--help' || action === '-h') {
+    console.log(PROJECT_HELP);
+    return;
+  }
+  switch (action) {
+    case 'init':
+      await projectInit();
+      return;
+    case 'list':
+      await projectList();
+      return;
+    case 'add':
+      await projectAdd();
+      return;
+    default:
+      console.log(`未知 project 子命令: ${action}\n`);
+      console.log(PROJECT_HELP);
+  }
+}
+
+async function taskController(args: string[]): Promise<void> {
+  const [action, ...rest] = args;
+  if (!action) {
+    const { picked } = await inquirer.prompt([
+      {
+        type: 'search-list',
+        name: 'picked',
+        message: '请选择 task 操作',
+        choices: [
+          { name: '1. new - 新建版本并拉起分屏', value: 'new' },
+          { name: '2. list - 查看在册 Agent', value: 'list' },
+          { name: '3. open - 重新拉起版本分屏', value: 'open' },
+          { name: '4. add - 追加仓库', value: 'add' },
+        ],
+      },
+    ]);
+    return taskController([picked, ...rest]);
+  }
+  if (action === '--help' || action === '-h') {
+    console.log(TASK_HELP);
+    return;
+  }
+  switch (action) {
+    case 'new':
+      await taskNew();
+      return;
+    case 'list':
+      await taskList(rest);
+      return;
+    case 'open':
+      await taskOpen(rest);
+      return;
+    case 'add':
+      await taskAdd(rest);
+      return;
+    default:
+      console.log(`未知 task 子命令: ${action}\n`);
+      console.log(TASK_HELP);
+  }
+}
+
+export default async function awController(args: string[] = []): Promise<void> {
+  const [group, ...rest] = args;
+  if (!group) {
+    const { picked } = await inquirer.prompt([
+      {
+        type: 'search-list',
+        name: 'picked',
+        message: '请选择 aw 操作',
+        choices: [
+          { name: '1. task new - 新建版本并拉起分屏', value: 'task new' },
+          { name: '2. task list - 查看在册 Agent', value: 'task list' },
+          { name: '3. task open - 重新拉起版本分屏', value: 'task open' },
+          { name: '4. task add - 追加仓库', value: 'task add' },
+          { name: '5. project list - 查看项目与仓库', value: 'project list' },
+          { name: '6. project add - 登记仓库', value: 'project add' },
+          { name: '7. project init - 新建项目', value: 'project init' },
+          { name: '8. start - 启动看护服务', value: 'start' },
+          { name: '9. stop - 停止看护服务', value: 'stop' },
+          { name: '10. doctor - 体检', value: 'doctor' },
+          { name: '11. config - 配置 workspace', value: 'config' },
+        ],
+      },
+    ]);
+    return awController(String(picked).split(' '));
+  }
+
+  if (group === '--help' || group === '-h') {
+    console.log(AW_HELP);
+    return;
+  }
+
+  switch (group) {
+    case 'project':
+      await projectController(rest);
+      return;
+    case 'task':
+      await taskController(rest);
+      return;
+    case 'start':
+      await start();
+      return;
+    case 'stop':
+      await stop();
+      return;
+    case 'config':
+      await config(rest);
+      return;
+    case 'doctor':
+      await doctor();
+      return;
+    case 'pane':
+      await pane(rest);
+      return;
+    case 'bind':
+      await bind(rest);
+      return;
+    case 'check':
+      await check(rest);
+      return;
+    default:
+      console.log(`未知 aw 子命令: ${group}\n`);
+      console.log(AW_HELP);
+  }
+}
