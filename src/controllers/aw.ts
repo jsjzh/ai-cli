@@ -149,23 +149,18 @@ export default async function awController(args: string[] = []): Promise<void> {
       {
         type: 'search-list',
         name: 'picked',
-        message: '请选择 aw 操作',
+        message: '请选择 aw 类型',
         choices: [
-          { name: '1. task new - 新建版本并拉起分屏', value: 'task new' },
-          { name: '2. task list - 查看在册 Agent', value: 'task list' },
-          { name: '3. task open - 重新拉起版本分屏', value: 'task open' },
-          { name: '4. task add - 追加仓库', value: 'task add' },
-          { name: '5. project list - 查看项目与仓库', value: 'project list' },
-          { name: '6. project add - 登记仓库', value: 'project add' },
-          { name: '7. project init - 新建项目', value: 'project init' },
-          { name: '8. start - 启动看护服务', value: 'start' },
-          { name: '9. stop - 停止看护服务', value: 'stop' },
-          { name: '10. doctor - 体检', value: 'doctor' },
-          { name: '11. config - 配置 workspace', value: 'config' },
+          { name: '1. project - 项目与仓库', value: 'project' },
+          { name: '2. task - 版本与 Agent 会话', value: 'task' },
+          { name: '3. start - 启动看护服务', value: 'start' },
+          { name: '4. stop - 停止看护服务', value: 'stop' },
+          { name: '5. config - 配置 workspace', value: 'config' },
+          { name: '6. doctor - 体检', value: 'doctor' },
         ],
       },
     ]);
-    return awController(String(picked).split(' '));
+    return awController([String(picked), ...rest]);
   }
 
   if (group === '--help' || group === '-h') {

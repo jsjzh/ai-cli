@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.7] - 2026-12-22
+
+### BUG 修复
+
+- **aw**: `cli aw` 无参数进入交互菜单时改为按类型分组（`project` / `task` / `start` / `stop` / `config` / `doctor`），选择 `project` 或 `task` 后再进入对应子操作菜单，与顶层 `cli` 菜单风格保持一致
+
 ## [1.2.6] - 2026-12-22
 
 ### 功能补全
