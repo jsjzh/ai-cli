@@ -9,12 +9,24 @@ import { versionDir } from '../../utils/aw/paths';
 import { loadRegistry, saveProjectRecord } from '../../utils/aw/store';
 import {
   buildTaskPlans,
+  filterLaunchSections,
   resolveTaskTarget,
   sectionKey,
   sectionsForRepoIds,
 } from '../../utils/aw/task';
-import { REPO_ROLE_LABELS } from '../../utils/aw/types';
+import { REPO_ROLE_LABELS, RepoPlan } from '../../utils/aw/types';
 import { parseArgs, requireWorkspace } from '../../utils/aw/workspace';
+import {
+  branchPickerChoices,
+  buildRepoPlan,
+  createWorktreesAtomically,
+  getCurrentBranch,
+  getWorktreeState,
+  listLocalBranches,
+  rollbackWorktrees,
+  validateWorktreePlan,
+} from '../../utils/aw/worktree';
+import { getErrorMessage } from '../../utils/exec';
 
 export default async function taskAdd(args: string[] = []): Promise<void> {
   const workspace = await requireWorkspace();
@@ -22,6 +34,16 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
   const target = await resolveTaskTarget(workspace, positional);
   if (!target) return;
   const { project, task } = target;
+
+  if (!task.repoPlans || task.repoPlans.length === 0) {
+    console.log(
+      pc.yellow(
+        '该版本创建于 worktree 机制之前（没有 worktree 记录），无法追加仓库；请用 cli aw task new 新建版本。',
+      ),
+    );
+    process.exitCode = 1;
+    return;
+  }
 
   const candidates = project.repos.filter((repo) => !task.repos.includes(repo.id));
   if (candidates.length === 0) {
@@ -36,13 +58,45 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
       message: '选择要加入本版本的仓库',
       pageSize: 10,
       choices: candidates.map((repo) => ({
-        name: `${repo.id}（${REPO_ROLE_LABELS[repo.role]}）`,
+        name: `${repo.id}（${REPO_ROLE_LABELS[repo.role]}，默认分支 ${repo.defaultBranch || '-'}）`,
         value: repo.id,
       })),
       validate: (selected: string[]) => (selected.length > 0 ? true : '至少选择一个仓库'),
     },
   ]);
   const newRepoIds = picked as string[];
+  const repoById = new Map(project.repos.map((repo) => [repo.id, repo]));
+
+  const baselineByRepo = new Map<string, string>();
+  for (const repoId of newRepoIds) {
+    const repo = repoById.get(repoId);
+    if (!repo) {
+      console.log(pc.red(`✖ 找不到仓库登记：${repoId}`));
+      process.exitCode = 1;
+      return;
+    }
+    if (!fs.existsSync(repo.path)) {
+      console.log(pc.red(`✖ 仓库目录不存在：${repo.path}`));
+      process.exitCode = 1;
+      return;
+    }
+    const branches = listLocalBranches(repo.path);
+    if (branches.length === 0) {
+      console.log(pc.red(`✖ 仓库没有本地分支，无法创建 worktree：${repo.path}`));
+      process.exitCode = 1;
+      return;
+    }
+    const current = getCurrentBranch(repo.path);
+    const { baseline } = await inquirer.prompt([
+      {
+        type: 'search-list',
+        name: 'baseline',
+        message: `${repo.id}：选择基线分支（worktree 从此分支创建）`,
+        choices: branchPickerChoices(branches, repo.defaultBranch, current),
+      },
+    ]);
+    baselineByRepo.set(repoId, String(baseline));
+  }
 
   const dir = versionDir(workspace, project.id, task.version);
   const agentsFile = path.join(dir, 'AGENTS.md');
@@ -52,50 +106,60 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
     return;
   }
 
-  const entries = parseProjectEntries(fs.readFileSync(agentsFile, 'utf8'));
-  const threadByKey: Record<string, string> = {};
-  for (const [key, entry] of Object.entries(entries)) {
-    if (entry.threadId) threadByKey[key] = entry.threadId;
-  }
-  const registry = loadRegistry();
-  for (const agent of Object.values(registry.agents)) {
-    if (agent.project !== project.id || agent.version !== task.version) continue;
-    const key = agent.role === 'main' ? 'main' : agent.repoId;
-    if (agent.threadId && !threadByKey[key]) threadByKey[key] = agent.threadId;
-  }
-
-  const allRepoIds = [...task.repos, ...newRepoIds];
-
-  try {
-    if (task.repos.length <= 1) {
-      // 单仓库升级为多仓库：在新建 tab 里重建 main-top（旧 tab 保持不动）
-      const sections = sectionsForRepoIds(project, allRepoIds, dir);
-      syncProjectSectionsFile(
-        agentsFile,
-        sections.map((s) => ({ ...s, threadId: threadByKey[sectionKey(s)] ?? '' })),
-        { pruneMissing: true },
-      );
-      const plans = buildTaskPlans(project, task.version, dir, sections, {
-        threadIdByKey: threadByKey,
-        isMultiRepo: true,
-      });
-      const result = await launchWithScript(plans, newTabScriptFor(plans));
-      task.repos = allRepoIds;
-      saveProjectRecord(workspace, project);
-      console.log(
-        pc.green(`✔ 已升级为多仓库版本，并在新 tab 中拉起 ${result.plans.length} 个分屏`),
-      );
-      for (const plan of result.plans) {
-        console.log(pc.dim(`  - ${plan.agentId}  session=${plan.sessionUuid}`));
-      }
-      console.log(pc.dim('旧 tab 的分屏不会自动关闭；新拉起的会话需要重新 bind。'));
-      return;
+  const newPlans: RepoPlan[] = newRepoIds.map((repoId) =>
+    buildRepoPlan(repoById.get(repoId)!, project.id, task.version, baselineByRepo.get(repoId)!),
+  );
+  const problems: string[] = [];
+  for (const plan of newPlans) {
+    const repo = repoById.get(plan.repoId)!;
+    for (const error of validateWorktreePlan(repo, project.id, task.version, plan.baselineBranch)) {
+      problems.push(`${plan.repoId}：${error}`);
     }
+  }
+  if (task.repos.length <= 1) {
+    for (const plan of task.repoPlans ?? []) {
+      if (plan.cleanedAt) continue;
+      const state = getWorktreeState(plan.worktreePath);
+      if (!state.exists) {
+        problems.push(`${plan.repoId}：已有 worktree 不存在：${plan.worktreePath}`);
+      } else if (state.branch !== plan.branch) {
+        problems.push(
+          `${plan.repoId}：已有 worktree 分支 ${state.branch || '(detached)'} 与任务分支 ${plan.branch} 不一致`,
+        );
+      }
+    }
+  }
+  if (problems.length > 0) {
+    console.log(pc.red('✖ 以下 worktree 校验未通过：'));
+    for (const problem of problems) console.log(pc.red(`  - ${problem}`));
+    process.exitCode = 1;
+    return;
+  }
 
-    // 已有 main：在 main 所在 tab 里追加分屏
+  console.log(pc.cyan('\n即将为版本追加以下 worktree：'));
+  for (const plan of newPlans) {
+    console.log(`  - ${plan.repoId}  ${plan.baselineBranch} → ${plan.branch}`);
+    console.log(pc.dim(`    ${plan.worktreePath}`));
+  }
+  const { confirmed } = await inquirer.prompt([
+    {
+      type: 'confirm',
+      name: 'confirmed',
+      message: '确认创建 worktree 并把仓库加入该版本？',
+      default: true,
+    },
+  ]);
+  if (!confirmed) {
+    console.log(pc.yellow('已取消。'));
+    return;
+  }
+
+  const registry = loadRegistry();
+  const live = liveSessionUuids();
+  let mainAgentSessionUuid = '';
+  if (task.repos.length > 1) {
     const mainId = agentIdFor(project.id, task.version, 'main');
     const mainAgent = registry.agents[mainId];
-    const live = liveSessionUuids();
     if (!mainAgent || !mainAgent.sessionUuid || !live?.has(mainAgent.sessionUuid)) {
       console.log(
         pc.red('✖ 找不到存活的主 Agent 分屏；请先执行 cli aw task open 重新拉起后再 add。'),
@@ -103,33 +167,115 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
       process.exitCode = 1;
       return;
     }
+    mainAgentSessionUuid = mainAgent.sessionUuid;
+  }
 
-    const newSections = sectionsForRepoIds(project, newRepoIds, dir).filter(
-      (s) => s.role !== 'main',
-    );
+  const entries = parseProjectEntries(fs.readFileSync(agentsFile, 'utf8'));
+  const threadByKey: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(entries)) {
+    if (entry.threadId) threadByKey[key] = entry.threadId;
+  }
+  for (const agent of Object.values(registry.agents)) {
+    if (agent.project !== project.id || agent.version !== task.version) continue;
+    const key = agent.role === 'main' ? 'main' : agent.repoId;
+    if (agent.threadId && !threadByKey[key]) threadByKey[key] = agent.threadId;
+  }
+
+  const repos = new Map(project.repos.map((repo) => [repo.id, repo]));
+  const beforeAgentsText = fs.readFileSync(agentsFile, 'utf8');
+  const beforeRepos = [...task.repos];
+  const beforeRepoPlans = task.repoPlans ? [...task.repoPlans] : undefined;
+  const allRepoIds = [...task.repos, ...newRepoIds];
+  const allPlans = [...(task.repoPlans ?? []), ...newPlans];
+
+  let created = false;
+  try {
+    createWorktreesAtomically(repos, newPlans);
+    created = true;
+    const sections = sectionsForRepoIds(project, allRepoIds, dir, allPlans);
     syncProjectSectionsFile(
       agentsFile,
-      newSections.map((s) => ({ ...s, threadId: threadByKey[sectionKey(s)] ?? '' })),
-      {},
+      sections.map((section) => ({
+        ...section,
+        threadId: threadByKey[sectionKey(section)] ?? '',
+      })),
+      { pruneMissing: true },
     );
+    task.repos = allRepoIds;
+    task.repoPlans = allPlans;
+    saveProjectRecord(workspace, project);
+  } catch (error) {
+    task.repos = beforeRepos;
+    task.repoPlans = beforeRepoPlans;
+    const rollbackErrors = created ? rollbackWorktrees(repos, newPlans) : [];
+    try {
+      fs.writeFileSync(agentsFile, beforeAgentsText, 'utf8');
+    } catch {
+      // 回滚文档失败时保留原错误
+    }
+    console.log(pc.red(`✖ 追加仓库失败：${getErrorMessage(error)}`));
+    if (rollbackErrors.length > 0) {
+      console.log(pc.red(`  worktree 回滚异常：${rollbackErrors.join('；')}`));
+    }
+    process.exitCode = 1;
+    return;
+  }
 
+  const isMultiRepo = allRepoIds.length > 1;
+
+  if (beforeRepos.length <= 1) {
+    // 单仓库升级为多仓库：在新建 tab 里重建 main-top（旧 tab 保持不动）
+    const sections = filterLaunchSections(
+      sectionsForRepoIds(project, allRepoIds, dir, allPlans),
+      allPlans,
+    );
+    const plans = buildTaskPlans(project, task.version, dir, sections, {
+      threadIdByKey: threadByKey,
+      isMultiRepo: true,
+    });
+    try {
+      const result = await launchWithScript(plans, newTabScriptFor(plans));
+      console.log(
+        pc.green(`✔ 已升级为多仓库版本，并在新 tab 中拉起 ${result.plans.length} 个分屏`),
+      );
+      for (const plan of result.plans) {
+        console.log(pc.dim(`  - ${plan.agentId}  session=${plan.sessionUuid}  cwd=${plan.cwd}`));
+      }
+      console.log(pc.dim('旧 tab 的分屏不会自动关闭；新拉起的会话需要重新 bind。'));
+    } catch (error) {
+      console.log(pc.red(`✖ 启动 iTerm 分屏失败：${getErrorMessage(error)}`));
+      console.log(
+        pc.yellow(
+          `任务与 worktree 已保留，可稍后执行 cli aw task open ${project.id}/${task.version} 重新拉起。`,
+        ),
+      );
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  // 已有 main：在 main 所在 tab 里追加分屏
+  const newSections = sectionsForRepoIds(project, newRepoIds, dir, newPlans).filter(
+    (section) => section.role !== 'main',
+  );
+  try {
     for (const section of newSections) {
-      const plans = buildTaskPlans(project, task.version, dir, [section], {
+      const [plan] = buildTaskPlans(project, task.version, dir, [section], {
         threadIdByKey: threadByKey,
-        isMultiRepo: true,
+        isMultiRepo,
       });
-      const result = await launchWithScript([plans[0]], splitScriptFor(mainAgent.sessionUuid));
+      const result = await launchWithScript([plan], splitScriptFor(mainAgentSessionUuid));
       console.log(
         pc.green(`✔ 已并入 ${result.plans[0].agentId}  session=${result.plans[0].sessionUuid}`),
       );
       console.log(pc.dim(`  请在该 Codex 会话里执行：cli aw bind --id ${result.plans[0].agentId}`));
     }
-
-    task.repos = allRepoIds;
-    saveProjectRecord(workspace, project);
   } catch (error) {
+    console.log(pc.red(`✖ 启动 iTerm 分屏失败：${getErrorMessage(error)}`));
     console.log(
-      pc.red(`✖ 追加仓库失败：${error instanceof Error ? error.message : String(error)}`),
+      pc.yellow(
+        `任务与 worktree 已保留，可稍后执行 cli aw task open ${project.id}/${task.version} 重新拉起。`,
+      ),
     );
     process.exitCode = 1;
   }

@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { projectDir, projectVersionsDir, versionDir, versionTemplateDir } from './paths';
 import { isoNow } from './store';
+import { ProjectRecord } from './types';
 
 /** 内置项目模板目录：仓库根目录下的 templates/aw/project。 */
 export function projectTemplateRoot(): string {
@@ -74,6 +75,7 @@ export function writeProjectSkeleton(
   workspace: string,
   project: string,
   description: string,
+  displayName = project,
 ): string {
   const root = projectTemplateRoot();
   if (!fs.existsSync(root)) {
@@ -85,7 +87,7 @@ export function writeProjectSkeleton(
   }
   copyDirRecursive(root, target);
   // _template 保留原始占位符，等创建版本时再按目标版本填充。
-  replacePlaceholdersInDir(target, { project, description }, ['_template']);
+  replacePlaceholdersInDir(target, { project: displayName, description }, ['_template']);
   fs.mkdirSync(projectVersionsDir(workspace, project), { recursive: true });
   return target;
 }
@@ -96,6 +98,7 @@ export function bootstrapVersionDir(
   project: string,
   version: string,
   description: string,
+  displayName = project,
 ): string {
   const dst = versionDir(workspace, project, version);
   const src = versionTemplateDir(workspace, project);
@@ -104,7 +107,7 @@ export function bootstrapVersionDir(
     throw new Error(`版本目录不存在，且找不到模板目录：${src}`);
   }
   copyDirRecursive(src, dst);
-  replacePlaceholdersInDir(dst, { project, version, description });
+  replacePlaceholdersInDir(dst, { project: displayName, version, description });
   try {
     fs.chmodSync(path.join(dst, '任务通讯'), 0o700);
   } catch {
@@ -116,17 +119,12 @@ export function bootstrapVersionDir(
 export function makeProjectRecord(
   id: string,
   description: string,
-): {
-  schemaVersion: 1;
-  id: string;
-  description: string;
-  createdAt: string;
-  repos: [];
-  tasks: [];
-} {
+  displayName = id,
+): ProjectRecord {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     id,
+    displayName: displayName.trim() || id,
     description,
     createdAt: isoNow(),
     repos: [],

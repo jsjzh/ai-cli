@@ -1,0 +1,249 @@
+import Table from 'cli-table3';
+import pc from 'picocolors';
+import { liveSessionUuids } from '../../utils/aw/iterm';
+import { projectDir, projectRecordPath, versionDir } from '../../utils/aw/paths';
+import {
+  collectTaskAgentRows,
+  collectTaskWorktreeRows,
+  summarizeTaskWorktrees,
+  TaskWorktreeSummary,
+} from '../../utils/aw/status';
+import {
+  listProjectRecords,
+  loadProjectRecord,
+  loadRegistry,
+  loadState,
+} from '../../utils/aw/store';
+import { truncateLabel } from '../../utils/aw/text';
+import {
+  AGENT_ROLE_LABELS,
+  ProjectRecord,
+  REPO_ROLE_LABELS,
+  TaskRecord,
+} from '../../utils/aw/types';
+import { parseArgs, requireWorkspace } from '../../utils/aw/workspace';
+
+const TABLE_STYLE: { head: string[]; border: string[] } = {
+  head: ['cyan', 'bold'],
+  border: ['gray'],
+};
+
+function shortTime(value: string): string {
+  return value ? value.replace('T', ' ').slice(0, 19) : '-';
+}
+
+function worktreeSummaryLabel(summary: TaskWorktreeSummary): string {
+  if (summary.legacy) return '旧任务（仓库目录）';
+  const parts = [`${summary.ready}/${summary.total} 就绪`];
+  if (summary.dirty > 0) parts.push(`脏 ${summary.dirty}`);
+  if (summary.missing > 0) parts.push(`缺失 ${summary.missing}`);
+  if (summary.cleaned > 0) parts.push(`已清理 ${summary.cleaned}`);
+  return parts.join(' · ');
+}
+
+function projectTitle(project: ProjectRecord): string {
+  return project.displayName && project.displayName !== project.id
+    ? `${project.displayName}（${project.id}）`
+    : project.id;
+}
+
+function renderOverview(workspace: string): void {
+  const projects = listProjectRecords(workspace);
+  console.log(pc.bold(pc.cyan(`\naw status · ${workspace}\n`)));
+  if (projects.length === 0) {
+    console.log(pc.yellow('还没有项目。先执行 cli aw project init。'));
+    return;
+  }
+
+  const projectsTable = new Table({
+    head: ['项目', 'ID', '仓库', '版本', '描述'],
+    style: TABLE_STYLE,
+  });
+  for (const project of projects) {
+    projectsTable.push([
+      project.displayName || project.id,
+      project.id,
+      String(project.repos.length),
+      String(project.tasks.length),
+      truncateLabel(project.description || '-', 40),
+    ]);
+  }
+  console.log(projectsTable.toString());
+
+  for (const project of projects) {
+    if (project.tasks.length === 0) continue;
+    console.log(pc.bold(pc.cyan(`\n${projectTitle(project)} 版本`)));
+    const taskTable = new Table({
+      head: ['版本', '仓库', 'Worktree', '描述'],
+      style: TABLE_STYLE,
+    });
+    for (const task of project.tasks) {
+      const summary = summarizeTaskWorktrees(collectTaskWorktreeRows(project, task));
+      taskTable.push([
+        task.version,
+        task.repos.join(', ') || '-',
+        worktreeSummaryLabel(summary),
+        truncateLabel(task.description || '-', 40),
+      ]);
+    }
+    console.log(taskTable.toString());
+  }
+}
+
+function renderProject(workspace: string, project: ProjectRecord): void {
+  console.log(pc.bold(pc.cyan(`\n${projectTitle(project)}\n`)));
+  console.log(project.description || pc.dim('(无描述)'));
+  console.log(pc.dim(`目录：${projectDir(workspace, project.id)}`));
+  console.log(pc.dim(`元数据：${projectRecordPath(workspace, project.id)}`));
+  console.log(pc.dim(`创建：${shortTime(project.createdAt)}`));
+
+  console.log(pc.bold('\n仓库'));
+  if (project.repos.length === 0) {
+    console.log(pc.yellow('  (尚未登记仓库，执行 cli aw project add 添加)'));
+  } else {
+    const repoTable = new Table({
+      head: ['仓库', '角色', '默认分支', '路径'],
+      style: TABLE_STYLE,
+    });
+    for (const repo of project.repos) {
+      repoTable.push([
+        repo.id,
+        REPO_ROLE_LABELS[repo.role] ?? repo.role,
+        repo.defaultBranch || '-',
+        repo.path,
+      ]);
+    }
+    console.log(repoTable.toString());
+  }
+
+  console.log(pc.bold('\n版本'));
+  if (project.tasks.length === 0) {
+    console.log(pc.yellow('  (还没有版本，执行 cli aw task new 创建)'));
+    return;
+  }
+  const registry = loadRegistry();
+  const live = liveSessionUuids();
+  const agents = Object.values(registry.agents);
+  const taskTable = new Table({
+    head: ['版本', '仓库', 'Worktree', 'Agent', '描述'],
+    style: TABLE_STYLE,
+  });
+  for (const task of project.tasks) {
+    const summary = summarizeTaskWorktrees(collectTaskWorktreeRows(project, task));
+    const taskAgents = collectTaskAgentRows(project, task, agents, live);
+    const aliveCount = taskAgents.filter((agent) => agent.alive === true).length;
+    taskTable.push([
+      task.version,
+      task.repos.join(', ') || '-',
+      worktreeSummaryLabel(summary),
+      taskAgents.length > 0 ? `${taskAgents.length} 登记 · ${aliveCount} 存活` : '-',
+      truncateLabel(task.description || '-', 40),
+    ]);
+  }
+  console.log(taskTable.toString());
+}
+
+function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord): void {
+  console.log(pc.bold(pc.cyan(`\n${projectTitle(project)} / ${task.version}\n`)));
+  console.log(task.description || pc.dim('(无描述)'));
+  console.log(pc.dim(`目录：${versionDir(workspace, project.id, task.version)}`));
+  console.log(pc.dim(`创建：${shortTime(task.createdAt)}`));
+
+  console.log(pc.bold('\nWorktree'));
+  const rows = collectTaskWorktreeRows(project, task);
+  if (rows.length === 0) {
+    console.log(pc.yellow('  (该版本没有仓库)'));
+  } else {
+    const worktreeTable = new Table({
+      head: ['仓库', '角色', '基线分支', '任务分支', '路径', '存在', '脏', '清理'],
+      style: TABLE_STYLE,
+    });
+    for (const row of rows) {
+      const exists = row.cleaned ? '已清理' : row.state.exists ? '是' : '否';
+      const dirty = row.cleaned
+        ? '-'
+        : row.state.dirty
+          ? `是（${row.state.changedFiles.length}）`
+          : '否';
+      worktreeTable.push([
+        row.repoId,
+        row.role ? (REPO_ROLE_LABELS[row.role] ?? row.role) : '-',
+        row.legacy ? '-' : row.baselineBranch,
+        row.legacy ? '-' : row.branch,
+        row.worktreePath || '-',
+        exists,
+        dirty,
+        row.cleaned ? '是' : '否',
+      ]);
+    }
+    console.log(worktreeTable.toString());
+  }
+
+  console.log(pc.bold('\nAgent'));
+  const registry = loadRegistry();
+  const state = loadState();
+  const live = liveSessionUuids();
+  const agents = collectTaskAgentRows(project, task, Object.values(registry.agents), live);
+  if (agents.length === 0) {
+    console.log(pc.yellow('  (还没有登记的 Agent 会话)'));
+    return;
+  }
+  const agentTable = new Table({
+    head: ['Agent', '角色', '状态', '存活', 'bind', 'iTerm UUID', 'cwd', '分支'],
+    style: TABLE_STYLE,
+  });
+  for (const agent of agents) {
+    const aliveLabel = agent.alive === null ? '未知' : agent.alive ? '是' : '否';
+    const agentState =
+      agent.alive === false
+        ? 'session_gone'
+        : (state.agents[agent.agentId]?.lastState ?? 'unknown');
+    agentTable.push([
+      agent.agentId,
+      AGENT_ROLE_LABELS[agent.role] ?? agent.role,
+      agentState,
+      aliveLabel,
+      agent.bound ? agent.threadId : '未 bind',
+      agent.sessionUuid || '-',
+      agent.cwd || '-',
+      agent.branch || '-',
+    ]);
+  }
+  console.log(agentTable.toString());
+}
+
+export default async function status(args: string[] = []): Promise<void> {
+  const workspace = await requireWorkspace();
+  const { positional } = parseArgs(args);
+  const raw = positional[0];
+  if (!raw) {
+    renderOverview(workspace);
+    return;
+  }
+
+  const parts = raw.split('/');
+  if (parts.length > 2 || !parts[0]) {
+    console.log(pc.red('✖ 目标格式应为 <project> 或 <project>/<version>'));
+    process.exitCode = 1;
+    return;
+  }
+  const projectId = parts[0];
+  const version = parts[1];
+  const project = loadProjectRecord(workspace, projectId);
+  if (!project) {
+    console.log(pc.red(`✖ 找不到项目记录：${projectId}`));
+    process.exitCode = 1;
+    return;
+  }
+  if (!version) {
+    renderProject(workspace, project);
+    return;
+  }
+  const task = project.tasks.find((item) => item.version === version);
+  if (!task) {
+    console.log(pc.red(`✖ 找不到版本记录：${projectId}/${version}`));
+    process.exitCode = 1;
+    return;
+  }
+  renderTask(workspace, project, task);
+}

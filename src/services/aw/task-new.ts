@@ -15,8 +15,34 @@ import {
 import { buildTaskPlans, sectionsForRepoIds } from '../../utils/aw/task';
 import { bootstrapVersionDir } from '../../utils/aw/templates';
 import { truncateLabel } from '../../utils/aw/text';
-import { REPO_ROLE_LABELS } from '../../utils/aw/types';
+import { REPO_ROLE_LABELS, RepoPlan } from '../../utils/aw/types';
 import { isValidVersion, requireWorkspace } from '../../utils/aw/workspace';
+import {
+  branchPickerChoices,
+  buildRepoPlan,
+  createWorktreesAtomically,
+  getCurrentBranch,
+  listLocalBranches,
+  rollbackWorktrees,
+  validateWorktreePlan,
+} from '../../utils/aw/worktree';
+import { getErrorMessage } from '../../utils/exec';
+
+function projectChoice(project: { id: string; displayName: string; description: string }): {
+  name: string;
+  value: string;
+  short: string;
+} {
+  const label =
+    project.displayName && project.displayName !== project.id
+      ? `${project.displayName} (${project.id})`
+      : project.id;
+  return {
+    name: truncateLabel(`${label} - ${project.description}`),
+    value: project.id,
+    short: project.displayName || project.id,
+  };
+}
 
 export default async function taskNew(): Promise<void> {
   const workspace = await requireWorkspace();
@@ -31,11 +57,7 @@ export default async function taskNew(): Promise<void> {
       type: 'search-list',
       name: 'projectId',
       message: '选择项目',
-      choices: projects.map((p) => ({
-        name: truncateLabel(`${p.id} - ${p.description}`),
-        value: p.id,
-        short: p.id,
-      })),
+      choices: projects.map(projectChoice),
     },
   ]);
   const project = loadProjectRecord(workspace, String(projectId));
@@ -75,7 +97,7 @@ export default async function taskNew(): Promise<void> {
       message: '选择本版本参与的仓库',
       pageSize: 10,
       choices: project.repos.map((repo) => ({
-        name: `${repo.id}（${REPO_ROLE_LABELS[repo.role]}）`,
+        name: `${repo.id}（${REPO_ROLE_LABELS[repo.role]}，默认分支 ${repo.defaultBranch || '-'}）`,
         value: repo.id,
         checked: true,
       })),
@@ -83,6 +105,38 @@ export default async function taskNew(): Promise<void> {
     },
   ]);
   const selectedRepoIds = repoIds as string[];
+  const repoById = new Map(project.repos.map((repo) => [repo.id, repo]));
+
+  const baselineByRepo = new Map<string, string>();
+  for (const repoId of selectedRepoIds) {
+    const repo = repoById.get(repoId);
+    if (!repo) {
+      console.log(pc.red(`✖ 找不到仓库登记：${repoId}`));
+      process.exitCode = 1;
+      return;
+    }
+    if (!fs.existsSync(repo.path)) {
+      console.log(pc.red(`✖ 仓库目录不存在：${repo.path}`));
+      process.exitCode = 1;
+      return;
+    }
+    const branches = listLocalBranches(repo.path);
+    if (branches.length === 0) {
+      console.log(pc.red(`✖ 仓库没有本地分支，无法创建 worktree：${repo.path}`));
+      process.exitCode = 1;
+      return;
+    }
+    const current = getCurrentBranch(repo.path);
+    const { baseline } = await inquirer.prompt([
+      {
+        type: 'search-list',
+        name: 'baseline',
+        message: `${repo.id}：选择基线分支（worktree 从此分支创建）`,
+        choices: branchPickerChoices(branches, repo.defaultBranch, current),
+      },
+    ]);
+    baselineByRepo.set(repoId, String(baseline));
+  }
 
   const { description } = await inquirer.prompt([
     {
@@ -94,20 +148,79 @@ export default async function taskNew(): Promise<void> {
   ]);
   const descriptionValue = String(description).trim();
 
-  const dir = bootstrapVersionDir(workspace, project.id, versionValue, descriptionValue);
-  const sections = sectionsForRepoIds(project, selectedRepoIds, dir);
-  const agentsFile = path.join(dir, 'AGENTS.md');
-  syncProjectSectionsFile(agentsFile, sections, { pruneMissing: true });
+  const repoPlans: RepoPlan[] = selectedRepoIds.map((repoId) =>
+    buildRepoPlan(repoById.get(repoId)!, project.id, versionValue, baselineByRepo.get(repoId)!),
+  );
 
-  project.tasks.push({
-    version: versionValue,
-    description: descriptionValue,
-    repos: selectedRepoIds,
-    createdAt: isoNow(),
-  });
-  saveProjectRecord(workspace, project);
+  const problems: string[] = [];
+  for (const plan of repoPlans) {
+    const repo = repoById.get(plan.repoId)!;
+    for (const error of validateWorktreePlan(repo, project.id, versionValue, plan.baselineBranch)) {
+      problems.push(`${plan.repoId}：${error}`);
+    }
+  }
+  if (problems.length > 0) {
+    console.log(pc.red('✖ 以下 worktree 校验未通过：'));
+    for (const problem of problems) console.log(pc.red(`  - ${problem}`));
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log(pc.cyan('\n即将创建以下 worktree：'));
+  for (const plan of repoPlans) {
+    console.log(`  - ${plan.repoId}  ${plan.baselineBranch} → ${plan.branch}`);
+    console.log(pc.dim(`    ${plan.worktreePath}`));
+  }
+  const { confirmed } = await inquirer.prompt([
+    {
+      type: 'confirm',
+      name: 'confirmed',
+      message: '确认创建 worktree 并初始化版本？',
+      default: true,
+    },
+  ]);
+  if (!confirmed) {
+    console.log(pc.yellow('已取消。'));
+    return;
+  }
+
+  const dir = versionDir(workspace, project.id, versionValue);
+  const dirExisted = fs.existsSync(dir);
+  const repos = new Map(project.repos.map((repo) => [repo.id, repo]));
+  let created = false;
+  try {
+    createWorktreesAtomically(repos, repoPlans);
+    created = true;
+    bootstrapVersionDir(workspace, project.id, versionValue, descriptionValue, project.displayName);
+    const sections = sectionsForRepoIds(project, selectedRepoIds, dir, repoPlans);
+    syncProjectSectionsFile(path.join(dir, 'AGENTS.md'), sections, { pruneMissing: true });
+    project.tasks.push({
+      version: versionValue,
+      description: descriptionValue,
+      repos: selectedRepoIds,
+      createdAt: isoNow(),
+      repoPlans,
+    });
+    saveProjectRecord(workspace, project);
+  } catch (error) {
+    const rollbackErrors = created ? rollbackWorktrees(repos, repoPlans) : [];
+    if (!dirExisted && fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    console.log(pc.red(`✖ 创建任务失败：${getErrorMessage(error)}`));
+    if (rollbackErrors.length > 0) {
+      console.log(pc.red(`  worktree 回滚异常：${rollbackErrors.join('；')}`));
+    }
+    process.exitCode = 1;
+    return;
+  }
 
   console.log(pc.cyan(`▶ 版本目录已就绪：${dir}`));
+  for (const plan of repoPlans) {
+    console.log(pc.dim(`  - ${plan.repoId}  ${plan.worktreePath}`));
+  }
+
+  const sections = sectionsForRepoIds(project, selectedRepoIds, dir, repoPlans);
   const plans = buildTaskPlans(project, versionValue, dir, sections, {
     isMultiRepo: selectedRepoIds.length > 1,
   });
@@ -130,8 +243,11 @@ export default async function taskNew(): Promise<void> {
       console.log(pc.dim('\n看护服务尚未启动，需要 429 自动续跑时执行：cli aw start'));
     }
   } catch (error) {
+    console.log(pc.red(`✖ 启动 iTerm 分屏失败：${getErrorMessage(error)}`));
     console.log(
-      pc.red(`✖ 启动 iTerm 分屏失败：${error instanceof Error ? error.message : String(error)}`),
+      pc.yellow(
+        `任务与 worktree 已保留，可稍后执行 cli aw task open ${project.id}/${versionValue} 重新拉起。`,
+      ),
     );
     process.exitCode = 1;
   }

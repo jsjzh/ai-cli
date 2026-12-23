@@ -24,6 +24,16 @@ export default async function projectInit(): Promise<void> {
       },
     },
   ]);
+  const id = String(projectId).trim();
+  const { displayName } = await inquirer.prompt([
+    {
+      type: 'input',
+      name: 'displayName',
+      message: '项目短名（用于菜单和列表展示）',
+      default: id,
+      validate: (input: string) => (input.trim() ? true : '不能为空'),
+    },
+  ]);
   const { description } = await inquirer.prompt([
     {
       type: 'input',
@@ -33,11 +43,11 @@ export default async function projectInit(): Promise<void> {
     },
   ]);
 
-  const id = String(projectId).trim();
+  const display = String(displayName).trim() || id;
   const desc = String(description).trim();
-  const target = writeProjectSkeleton(workspace, id, desc);
-  saveProjectRecord(workspace, makeProjectRecord(id, desc));
+  const target = writeProjectSkeleton(workspace, id, desc, display);
+  saveProjectRecord(workspace, makeProjectRecord(id, desc, display));
 
-  console.log(pc.green(`✔ 已创建项目 ${id}：${target}`));
+  console.log(pc.green(`✔ 已创建项目 ${display}（${id}）：${target}`));
   console.log(pc.dim('下一步：cli aw project add 登记前后端仓库，然后 cli aw task new 新建版本。'));
 }

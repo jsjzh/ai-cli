@@ -21,7 +21,17 @@ export interface RepoRecord {
   role: RepoRole;
   path: string;
   defaultBranch: string;
-  port: number | null;
+  /** v1 旧数据兼容字段；新记录不再写入，也不再展示。 */
+  port?: number | null;
+}
+
+export interface RepoPlan {
+  repoId: string;
+  baselineBranch: string;
+  branch: string;
+  worktreePath: string;
+  createdAt: string;
+  cleanedAt?: string;
 }
 
 export interface TaskRecord {
@@ -29,11 +39,14 @@ export interface TaskRecord {
   description: string;
   repos: string[];
   createdAt: string;
+  /** v2 任务固定为每个仓库记录 worktree 计划；v1 旧任务没有该字段。 */
+  repoPlans?: RepoPlan[];
 }
 
 export interface ProjectRecord {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   id: string;
+  displayName: string;
   description: string;
   createdAt: string;
   repos: RepoRecord[];

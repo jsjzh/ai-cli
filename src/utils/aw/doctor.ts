@@ -8,6 +8,7 @@ import { awRuntimeDir, projectDir, projectsDir, projectsRecordDir, versionDir } 
 import { findRollout } from './rollout';
 import { listProjectRecords, loadRegistry } from './store';
 import { AgentRecord } from './types';
+import { getWorktreeState, isPathInsideWorktreeRoot, samePath } from './worktree';
 
 export type DoctorStatus = 'ok' | 'warn' | 'error';
 
@@ -129,6 +130,64 @@ export function buildDoctorReport(deps: DoctorDeps): DoctorReport {
       const multi = task.repos.length > 1;
       const expected = [...(multi ? ['main'] : []), ...task.repos];
       const actual = Object.keys(entries);
+      const repoPlans = task.repoPlans ?? [];
+
+      if (repoPlans.length === 0) {
+        push(
+          `task_worktree:${project.id}/${task.version}`,
+          'warn',
+          '旧任务未记录 worktree，使用仓库原目录',
+        );
+      } else {
+        for (const repoId of task.repos) {
+          if (!repoPlans.some((plan) => plan.repoId === repoId)) {
+            push(
+              `task_plan:${project.id}/${task.version}/${repoId}`,
+              'error',
+              '缺少 worktree 记录',
+            );
+          }
+        }
+        for (const plan of repoPlans) {
+          const prefix = `${project.id}/${task.version}/${plan.repoId}`;
+          if (!task.repos.includes(plan.repoId)) {
+            push(`task_plan:${prefix}`, 'warn', 'worktree 记录不在 task.repos 中');
+          }
+          const repo = project.repos.find((item) => item.id === plan.repoId);
+          if (!repo) {
+            push(`task_plan:${prefix}`, 'error', '仓库登记不存在');
+            continue;
+          }
+          if (!isPathInsideWorktreeRoot(repo.path, plan.worktreePath)) {
+            push(
+              `task_worktree_path:${prefix}`,
+              'error',
+              `worktree 不在约定的 aw-worktrees 目录下：${plan.worktreePath}`,
+            );
+          }
+          if (plan.cleanedAt) continue;
+          const state = getWorktreeState(plan.worktreePath);
+          if (!state.exists) {
+            push(`task_worktree:${prefix}`, 'error', `worktree 不存在：${plan.worktreePath}`);
+          } else if (!state.isGit) {
+            push(`task_worktree:${prefix}`, 'error', `不是 git worktree：${plan.worktreePath}`);
+          } else if (state.branch !== plan.branch) {
+            push(
+              `task_worktree:${prefix}`,
+              'error',
+              `worktree 分支 ${state.branch || '(detached)'} 与任务分支 ${plan.branch} 不一致`,
+            );
+          } else if (state.dirty) {
+            push(
+              `task_worktree:${prefix}`,
+              'warn',
+              `worktree 有 ${state.changedFiles.length} 个未提交变更`,
+            );
+          } else {
+            push(`task_worktree:${prefix}`, 'ok', plan.worktreePath);
+          }
+        }
+      }
 
       for (const key of expected) {
         if (!actual.includes(key)) {
@@ -152,10 +211,22 @@ export function buildDoctorReport(deps: DoctorDeps): DoctorReport {
         push(`task_main:${task.version}`, 'warn', '单仓库版本不应有主 Agent 小节');
       }
       for (const [key, entry] of Object.entries(entries)) {
+        const entryPlan = repoPlans.find((plan) => plan.repoId === entry.repoId);
+        if (entry.role !== 'main' && entryPlan?.cleanedAt) continue;
         if (!entry.cwd) {
           push(`task_cwd:${task.version}/${key}`, 'warn', '项目目录为空');
         } else if (!fs.existsSync(entry.cwd)) {
           push(`task_cwd:${task.version}/${key}`, 'error', `项目目录不存在：${entry.cwd}`);
+        } else if (
+          entryPlan &&
+          entry.role !== 'main' &&
+          !samePath(entry.cwd, entryPlan.worktreePath)
+        ) {
+          push(
+            `task_cwd:${task.version}/${key}`,
+            'warn',
+            `AGENTS.md 目录 ${entry.cwd} 与 worktree 记录 ${entryPlan.worktreePath} 不一致`,
+          );
         }
         if (entry.role !== 'main') {
           const repo = project.repos.find((r) => r.id === entry.repoId);
@@ -203,12 +274,31 @@ export function buildDoctorReport(deps: DoctorDeps): DoctorReport {
         push(`agent_session:${agent.agentId}`, 'warn', 'iTerm session 已关闭（session_gone）');
       } else if (matches.length > 1) {
         push(`agent_session:${agent.agentId}`, 'error', `UUID 命中 ${matches.length} 个 session`);
-      } else if (agent.tty && matches[0].tty && agent.tty !== matches[0].tty) {
-        push(
-          `agent_tty:${agent.agentId}`,
-          'warn',
-          `tty 记录 ${agent.tty} 与 iTerm ${matches[0].tty} 不一致`,
-        );
+      } else {
+        if (agent.tty && matches[0].tty && agent.tty !== matches[0].tty) {
+          push(
+            `agent_tty:${agent.agentId}`,
+            'warn',
+            `tty 记录 ${agent.tty} 与 iTerm ${matches[0].tty} 不一致`,
+          );
+        }
+        const plan = task?.repoPlans?.find((item) => item.repoId === agent.repoId);
+        if (task && agent.role !== 'main' && plan && !plan.cleanedAt) {
+          if (agent.cwd && !samePath(agent.cwd, plan.worktreePath)) {
+            push(
+              `agent_cwd:${agent.agentId}`,
+              'warn',
+              `cwd ${agent.cwd} 与 worktree ${plan.worktreePath} 不一致`,
+            );
+          }
+          if (agent.branch && agent.branch !== plan.branch) {
+            push(
+              `agent_branch:${agent.agentId}`,
+              'warn',
+              `分支 ${agent.branch} 与任务分支 ${plan.branch} 不一致`,
+            );
+          }
+        }
       }
     }
     if (!agent.threadId) {

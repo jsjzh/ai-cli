@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import inquirer from 'inquirer';
 import pc from 'picocolors';
 import { parseProjectEntries, syncProjectSectionsFile } from '../../utils/aw/agents';
 import { liveSessionUuids } from '../../utils/aw/iterm';
@@ -14,6 +15,8 @@ import {
   sectionsForRepoIds,
 } from '../../utils/aw/task';
 import { parseArgs, requireWorkspace } from '../../utils/aw/workspace';
+import { getWorktreeState } from '../../utils/aw/worktree';
+import { getErrorMessage } from '../../utils/exec';
 
 export default async function taskOpen(args: string[] = []): Promise<void> {
   const workspace = await requireWorkspace();
@@ -30,47 +33,129 @@ export default async function taskOpen(args: string[] = []): Promise<void> {
     return;
   }
 
+  const registry = loadRegistry();
+  const live = liveSessionUuids();
+  const running = Object.values(registry.agents).filter(
+    (agent) =>
+      agent.project === project.id &&
+      agent.version === task.version &&
+      agent.sessionUuid &&
+      (live ? live.has(agent.sessionUuid) : false),
+  );
+  if (running.length > 0) {
+    if (!flags.force) {
+      console.log(
+        pc.yellow(
+          `⚠ 当前已有 ${running.length} 个存活分屏；默认中止。确认要在新 tab 强制重新拉起请加 --force。`,
+        ),
+      );
+      process.exitCode = 1;
+      return;
+    }
+    const { confirmed } = await inquirer.prompt([
+      {
+        type: 'confirm',
+        name: 'confirmed',
+        message: `已有 ${running.length} 个存活分屏，确认在新 tab 重新拉起（旧分屏不会自动关闭）？`,
+        default: false,
+      },
+    ]);
+    if (!confirmed) {
+      console.log(pc.yellow('已取消。'));
+      return;
+    }
+  }
+
+  const repoById = new Map(project.repos.map((repo) => [repo.id, repo]));
+  const planByRepoId = new Map((task.repoPlans ?? []).map((plan) => [plan.repoId, plan]));
+  const legacy = !task.repoPlans || task.repoPlans.length === 0;
+  const validRepoIds: string[] = [];
+  const problems: string[] = [];
+
+  for (const repoId of task.repos) {
+    const repo = repoById.get(repoId);
+    if (!repo) {
+      problems.push(`${repoId}：项目里找不到该仓库登记`);
+      continue;
+    }
+    if (legacy) {
+      validRepoIds.push(repoId);
+      continue;
+    }
+    const plan = planByRepoId.get(repoId);
+    if (!plan) {
+      problems.push(`${repoId}：缺少 worktree 记录`);
+      continue;
+    }
+    if (plan.cleanedAt) {
+      console.log(pc.dim(`跳过已清理的 worktree：${repoId}（${plan.worktreePath}）`));
+      continue;
+    }
+    if (!fs.existsSync(plan.worktreePath)) {
+      problems.push(`${repoId}：worktree 目录不存在：${plan.worktreePath}`);
+      continue;
+    }
+    const state = getWorktreeState(plan.worktreePath);
+    if (!state.isGit) {
+      problems.push(`${repoId}：不是 git worktree：${plan.worktreePath}`);
+      continue;
+    }
+    if (state.branch !== plan.branch) {
+      problems.push(
+        `${repoId}：worktree 分支是 ${state.branch || '(detached)'}，期望 ${plan.branch}`,
+      );
+      continue;
+    }
+    validRepoIds.push(repoId);
+  }
+
+  if (problems.length > 0) {
+    console.log(pc.red('✖ 以下 worktree 校验未通过：'));
+    for (const problem of problems) console.log(pc.red(`  - ${problem}`));
+    process.exitCode = 1;
+    return;
+  }
+  if (validRepoIds.length === 0) {
+    console.log(pc.red('✖ 没有可用的 worktree（全部已清理或缺失），无法拉起会话。'));
+    process.exitCode = 1;
+    return;
+  }
+  if (legacy) {
+    console.log(
+      pc.yellow('⚠ 该版本创建于 worktree 机制之前（没有 worktree 记录），将使用仓库原目录启动。'),
+    );
+  }
+
   const entries = parseProjectEntries(fs.readFileSync(agentsFile, 'utf8'));
   const threadByKey: Record<string, string> = {};
   for (const [key, entry] of Object.entries(entries)) {
     if (entry.threadId) threadByKey[key] = entry.threadId;
   }
-  const registry = loadRegistry();
   for (const agent of Object.values(registry.agents)) {
     if (agent.project !== project.id || agent.version !== task.version) continue;
     const key = agent.role === 'main' ? 'main' : agent.repoId;
     if (agent.threadId && !threadByKey[key]) threadByKey[key] = agent.threadId;
   }
 
-  const sections = sectionsForRepoIds(project, task.repos, dir);
-  const isMultiRepo = task.repos.length > 1;
+  const allSections = sectionsForRepoIds(project, task.repos, dir, task.repoPlans);
   syncProjectSectionsFile(
     agentsFile,
-    sections.map((s) => ({ ...s, threadId: threadByKey[sectionKey(s)] ?? '' })),
+    allSections.map((section) => ({
+      ...section,
+      threadId: threadByKey[sectionKey(section)] ?? '',
+    })),
     { pruneMissing: true },
   );
 
-  const plans = buildTaskPlans(project, task.version, dir, sections, {
+  const launchSections = allSections.filter(
+    (section) => section.role === 'main' || validRepoIds.includes(section.repoId ?? ''),
+  );
+  const isMultiRepo = task.repos.length > 1;
+  const plans = buildTaskPlans(project, task.version, dir, launchSections, {
     threadIdByKey: threadByKey,
     isMultiRepo,
     newSession: Boolean(flags.new),
   });
-
-  const live = liveSessionUuids();
-  const running = Object.values(registry.agents).filter(
-    (a) =>
-      a.project === project.id &&
-      a.version === task.version &&
-      a.sessionUuid &&
-      (live ? live.has(a.sessionUuid) : false),
-  );
-  if (running.length > 0) {
-    console.log(
-      pc.yellow(
-        `⚠ 当前已有 ${running.length} 个存活分屏；本次会在新 tab 重新拉起（旧分屏不会自动关闭）。`,
-      ),
-    );
-  }
 
   try {
     const result = await launchWithScript(plans, newTabScriptFor(plans));
@@ -95,9 +180,7 @@ export default async function taskOpen(args: string[] = []): Promise<void> {
       console.log(pc.dim('\n看护服务尚未启动，需要 429 自动续跑时执行：cli aw start'));
     }
   } catch (error) {
-    console.log(
-      pc.red(`✖ 启动 iTerm 分屏失败：${error instanceof Error ? error.message : String(error)}`),
-    );
+    console.log(pc.red(`✖ 启动 iTerm 分屏失败：${getErrorMessage(error)}`));
     process.exitCode = 1;
   }
 }

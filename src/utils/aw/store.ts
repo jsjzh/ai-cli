@@ -191,30 +191,52 @@ export function releaseLock(home: string = homeDir()): void {
   }
 }
 
+export function normalizeProjectRecord(raw: unknown): ProjectRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Partial<ProjectRecord> & Record<string, unknown>;
+  if (typeof record.id !== 'string' || !record.id.trim()) return null;
+  const id = record.id.trim();
+  const displayName =
+    typeof record.displayName === 'string' && record.displayName.trim()
+      ? record.displayName.trim()
+      : id;
+  const repos = Array.isArray(record.repos)
+    ? record.repos
+        .filter((repo): repo is ProjectRecord['repos'][number] => Boolean(repo && repo.id))
+        .map((repo) => ({ ...repo }))
+    : [];
+  const tasks = Array.isArray(record.tasks)
+    ? record.tasks
+        .filter((task): task is ProjectRecord['tasks'][number] => Boolean(task && task.version))
+        .map((task) => ({ ...task }))
+    : [];
+  return {
+    ...record,
+    schemaVersion: record.schemaVersion === 2 ? 2 : 1,
+    id,
+    displayName,
+    description: typeof record.description === 'string' ? record.description : '',
+    createdAt: typeof record.createdAt === 'string' ? record.createdAt : '',
+    repos,
+    tasks,
+  } as ProjectRecord;
+}
+
 export function listProjectRecords(workspace: string): ProjectRecord[] {
   const dir = projectsRecordDir(workspace);
   if (!fs.existsSync(dir)) return [];
   return fs
     .readdirSync(dir)
     .filter((name) => name.endsWith('.json'))
-    .map((name) => readJsonFile<ProjectRecord | null>(path.join(dir, name), null))
-    .filter((record): record is ProjectRecord => Boolean(record && record.id))
+    .map((name) => normalizeProjectRecord(readJsonFile<unknown>(path.join(dir, name), null)))
+    .filter((record): record is ProjectRecord => Boolean(record))
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
 export function loadProjectRecord(workspace: string, project: string): ProjectRecord | null {
   const file = projectRecordPath(workspace, project);
   if (!fs.existsSync(file)) return null;
-  const record = readJsonFile<ProjectRecord | null>(file, null);
-  if (!record) return null;
-  return {
-    schemaVersion: 1,
-    id: record.id,
-    description: record.description ?? '',
-    createdAt: record.createdAt ?? '',
-    repos: Array.isArray(record.repos) ? record.repos : [],
-    tasks: Array.isArray(record.tasks) ? record.tasks : [],
-  };
+  return normalizeProjectRecord(readJsonFile<unknown>(file, null));
 }
 
 export function saveProjectRecord(workspace: string, record: ProjectRecord): void {

@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.2.10] - 2026-12-23
+
+### 功能补全
+
+- **aw project**: `project init` 新增项目短名 `displayName`（默认等于项目 ID）；`project add` 从仓库本地分支选择默认分支，同一仓库不可重复登记到任意项目；移除端口字段与自动启动服务配置，旧记录的 `port` 仅做兼容读取
+- **aw worktree**: `task new` / `task add` 为每个参与仓库选择基线分支，固定创建 `aw-version/<version>` 分支与 `<仓库父目录>/aw-worktrees/<project>/<version>/<repoId>` worktree；创建前预检并确认，任一失败自动回滚本次 worktree 与分支；任务记录新增 `repoPlans`（schema 2）
+- **aw task**: 新增 `task clean [p/v]` 清理 worktree（保留本地分支与版本文档，脏目录二次确认）；`task open` 先校验存活会话与 worktree 目录/分支，支持 `--force` 覆盖存活检查；`task add` 追加仓库同样创建 worktree，主 Agent 不存活时不修改状态
+- **aw status**: 新增 `cli aw status [project | project/version]`，查看项目、版本、worktree 与 Agent bind/存活状态
+- **aw templates**: 内置模板移除端口与 Apifox 相关约定，仓库小节固定写入「改完代码自动 commit push：是」
+
+### BUG 修复
+
+- 无
+
 ## [1.2.9] - 2026-12-22
 
 ### 功能补全

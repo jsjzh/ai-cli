@@ -2,35 +2,33 @@ import fs from 'fs';
 import path from 'path';
 import inquirer from 'inquirer';
 import pc from 'picocolors';
-import { run } from '../../utils/exec';
 import { expandHome } from '../../utils/aw/paths';
 import { listProjectRecords, loadProjectRecord, saveProjectRecord } from '../../utils/aw/store';
 import { truncateLabel } from '../../utils/aw/text';
 import { REPO_ROLES, REPO_ROLE_LABELS, RepoRecord, RepoRole } from '../../utils/aw/types';
 import { requireWorkspace } from '../../utils/aw/workspace';
+import {
+  branchPickerChoices,
+  getCurrentBranch,
+  isGitRepository,
+  listLocalBranches,
+  samePath,
+} from '../../utils/aw/worktree';
 
-function detectBranch(repoPath: string): string {
-  try {
-    const result = run('git', ['-C', repoPath, 'rev-parse', '--abbrev-ref', 'HEAD'], {
-      timeout: 5000,
-    });
-    const branch = result.status === 0 ? result.stdout.trim() : '';
-    return branch && branch !== 'HEAD' ? branch : 'main';
-  } catch {
-    return 'main';
-  }
-}
-
-function isGitRepo(repoPath: string): boolean {
-  try {
-    return (
-      run('git', ['-C', repoPath, 'rev-parse', '--is-inside-work-tree'], {
-        timeout: 5000,
-      }).stdout.trim() === 'true'
-    );
-  } catch {
-    return false;
-  }
+function projectChoice(project: { id: string; displayName: string; description: string }): {
+  name: string;
+  value: string;
+  short: string;
+} {
+  const label =
+    project.displayName && project.displayName !== project.id
+      ? `${project.displayName} (${project.id})`
+      : project.id;
+  return {
+    name: truncateLabel(`${label} - ${project.description}`),
+    value: project.id,
+    short: project.displayName || project.id,
+  };
 }
 
 export default async function projectAdd(): Promise<void> {
@@ -46,11 +44,7 @@ export default async function projectAdd(): Promise<void> {
       type: 'search-list',
       name: 'projectId',
       message: '选择要添加仓库的项目',
-      choices: projects.map((p) => ({
-        name: truncateLabel(`${p.id} - ${p.description}`),
-        value: p.id,
-        short: p.id,
-      })),
+      choices: projects.map(projectChoice),
     },
   ]);
   const record = loadProjectRecord(workspace, String(projectId));
@@ -71,8 +65,12 @@ export default async function projectAdd(): Promise<void> {
         const resolved = expandHome(value);
         if (!fs.existsSync(resolved)) return '目录不存在';
         if (!fs.statSync(resolved).isDirectory()) return '不是目录';
-        if (record.repos.some((r) => r.path === resolved)) return '该仓库已登记';
-        if (!isGitRepo(resolved)) return '不是 git 仓库';
+        for (const project of projects) {
+          const existing = project.repos.find((repo) => samePath(repo.path, resolved));
+          if (existing) return `该仓库已登记到项目 ${project.id}（${existing.id}）`;
+        }
+        if (!isGitRepository(resolved)) return '不是 git 仓库';
+        if (listLocalBranches(resolved).length === 0) return '仓库没有本地分支，至少需要一个提交';
         return true;
       },
     },
@@ -105,29 +103,19 @@ export default async function projectAdd(): Promise<void> {
     },
   ]);
 
-  const defaultBranchDetected = detectBranch(repoPath);
+  const branches = listLocalBranches(repoPath);
+  if (branches.length === 0) {
+    console.log(pc.red(`✖ 仓库没有本地分支，无法登记：${repoPath}`));
+    process.exitCode = 1;
+    return;
+  }
+  const currentBranch = getCurrentBranch(repoPath);
   const { defaultBranch } = await inquirer.prompt([
     {
-      type: 'input',
+      type: 'search-list',
       name: 'defaultBranch',
-      message: '默认分支（新建分支的基线）',
-      default: defaultBranchDetected,
-      validate: (input: string) => (input.trim() ? true : '不能为空'),
-    },
-  ]);
-
-  const { portInput } = await inquirer.prompt([
-    {
-      type: 'input',
-      name: 'portInput',
-      message: '本地端口（可留空）',
-      validate: (input: string) => {
-        const value = input.trim();
-        if (!value) return true;
-        const num = Number(value);
-        if (!Number.isInteger(num) || num < 1 || num > 65535) return '请输入 1-65535 的整数或留空';
-        return true;
-      },
+      message: '选择默认分支（后续创建 worktree 的默认基线）',
+      choices: branchPickerChoices(branches, currentBranch, currentBranch),
     },
   ]);
 
@@ -137,10 +125,13 @@ export default async function projectAdd(): Promise<void> {
     role: role as RepoRole,
     path: repoPath,
     defaultBranch: String(defaultBranch).trim(),
-    port: String(portInput).trim() ? Number(String(portInput).trim()) : null,
   };
   record.repos.push(repo);
   saveProjectRecord(workspace, record);
 
-  console.log(pc.green(`✔ 已登记仓库 ${repo.id}（${REPO_ROLE_LABELS[repo.role]}）到 ${record.id}`));
+  console.log(
+    pc.green(
+      `✔ 已登记仓库 ${repo.id}（${REPO_ROLE_LABELS[repo.role]}）到 ${record.displayName || record.id}，默认分支 ${repo.defaultBranch}`,
+    ),
+  );
 }

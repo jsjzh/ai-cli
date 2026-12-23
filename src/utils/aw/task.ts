@@ -5,7 +5,7 @@ import pc from 'picocolors';
 import { ProjectEntry, SectionEntry, agentIdFor, parseProjectEntries } from './agents';
 import { LaunchPlan, buildPlan } from './launch';
 import { listProjectRecords, loadProjectRecord } from './store';
-import { ProjectRecord, TaskRecord } from './types';
+import { ProjectRecord, RepoPlan, TaskRecord } from './types';
 import { versionDir } from './paths';
 import { truncateLabel } from './text';
 
@@ -44,6 +44,7 @@ export function sectionsForRepoIds(
   project: ProjectRecord,
   repoIds: string[],
   versionPath: string,
+  repoPlans?: RepoPlan[],
 ): SectionEntry[] {
   const sections: SectionEntry[] = [];
   if (repoIds.length > 1) {
@@ -52,14 +53,27 @@ export function sectionsForRepoIds(
   for (const repoId of repoIds) {
     const repo = project.repos.find((r) => r.id === repoId);
     if (!repo) continue;
+    const plan = repoPlans?.find((item) => item.repoId === repo.id);
     sections.push({
       role: repo.role,
       repoId: repo.id,
-      cwd: repo.path,
-      port: repo.port,
+      cwd: plan?.worktreePath ?? repo.path,
     });
   }
   return sections;
+}
+
+/** 过滤掉已清理的 worktree 小节，保留 main；用于拉起会话前的分支选择。 */
+export function filterLaunchSections(
+  sections: SectionEntry[],
+  repoPlans?: RepoPlan[],
+): SectionEntry[] {
+  const cleaned = new Set(
+    (repoPlans ?? []).filter((plan) => plan.cleanedAt).map((plan) => plan.repoId),
+  );
+  return sections.filter(
+    (section) => section.role === 'main' || !cleaned.has(section.repoId ?? ''),
+  );
 }
 
 export interface BuildPlanOptions {
@@ -120,9 +134,11 @@ export async function resolveTaskTarget(
         name: 'projectId',
         message: '选择项目',
         choices: projects.map((p) => ({
-          name: truncateLabel(`${p.id} - ${p.description}`),
+          name: truncateLabel(
+            `${p.displayName || p.id}${p.displayName && p.displayName !== p.id ? ` (${p.id})` : ''} - ${p.description}`,
+          ),
           value: p.id,
-          short: p.id,
+          short: p.displayName || p.id,
         })),
       },
     ]);

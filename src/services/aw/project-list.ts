@@ -13,14 +13,18 @@ export default async function projectList(): Promise<void> {
   }
 
   for (const project of projects) {
-    console.log(pc.bold(pc.cyan(`\n${project.id}`)));
+    const title =
+      project.displayName && project.displayName !== project.id
+        ? `${project.displayName}（${project.id}）`
+        : project.id;
+    console.log(pc.bold(pc.cyan(`\n${title}`)));
     console.log(pc.dim(project.description || '(无描述)'));
     if (project.repos.length === 0) {
       console.log(pc.yellow('  (尚未登记仓库，执行 cli aw project add 添加)'));
       continue;
     }
     const table = new Table({
-      head: ['仓库 ID', '角色', '仓库路径', '默认分支', '端口'],
+      head: ['仓库 ID', '角色', '仓库路径', '默认分支'],
       style: { head: ['cyan', 'bold'], border: ['gray'] },
     });
     for (const repo of project.repos) {
@@ -29,7 +33,6 @@ export default async function projectList(): Promise<void> {
         REPO_ROLE_LABELS[repo.role] ?? repo.role,
         repo.path,
         repo.defaultBranch || '-',
-        repo.port == null ? '-' : String(repo.port),
       ]);
     }
     console.log(table.toString());

@@ -8,20 +8,24 @@ import projectAdd from '../services/aw/project-add';
 import projectInit from '../services/aw/project-init';
 import projectList from '../services/aw/project-list';
 import start from '../services/aw/start';
+import status from '../services/aw/status';
 import stop from '../services/aw/stop';
 import taskAdd from '../services/aw/task-add';
+import taskClean from '../services/aw/task-clean';
 import taskList from '../services/aw/task-list';
 import taskNew from '../services/aw/task-new';
 import taskOpen from '../services/aw/task-open';
 
 export const AW_HELP = `Agent Workspace 任务编排（aw）:
-  project init          新建项目（从内置模板复制 project 骨架）
+  project init          新建项目（短名 + 描述，从内置模板复制 project 骨架）
   project list          列出已有项目及其登记仓库
-  project add           给项目登记一个仓库（路径 / 角色 / 默认分支 / 端口）
-  task new              选项目 → 输入版本号 → 选仓库 → 写目标，并拉起 iTerm tab 分屏
+  project add           给项目登记一个仓库（路径 / 角色 / 默认分支）
+  task new              选项目 → 输入版本号 → 选仓库与基线分支 → 写目标，创建 worktree 并拉起 iTerm tab 分屏
   task list [--all]     列出在册 Agent 及其父子关系与状态
-  task open [p/v]       重新拉起某个版本的 iTerm tab 分屏
-  task add [p/v]        给已有版本追加仓库（必要时重建 main-top 布局）
+  task open [p/v]       重新拉起某个版本的 iTerm tab 分屏（--force 覆盖存活会话检查，--new 强制新会话）
+  task add [p/v]        给已有版本追加仓库（先建 worktree，再并入或重建 main-top 布局）
+  task clean [p/v]      清理版本 worktree（保留本地分支与版本文档）
+  status [p | p/v]      查看项目与版本详情（worktree、Agent bind 与存活状态）
   start / stop          启动 / 停止 429 看护服务（launchd）
   config [path]         查看或配置 workspace 目录（保存在 ~/.aiclirc 的 aw.workspace）
   doctor                体检 workspace 与 aw 元数据、AGENTS.md、registry 是否一致
@@ -36,6 +40,9 @@ export const AW_HELP = `Agent Workspace 任务编排（aw）:
   cli aw project add
   cli aw task new
   cli aw task list
+  cli aw task clean im-assistant/1.2.0
+  cli aw status
+  cli aw status im-assistant/1.2.0
   cli aw start
   cli aw doctor
 `;
@@ -52,16 +59,18 @@ const PROJECT_HELP = `aw project 子命令:
 `;
 
 const TASK_HELP = `aw task 子命令:
-  new            新建版本：选项目 → 版本号 → 仓库 → 目标；在 iTerm 当前窗口新 tab 拉起分屏
+  new            新建版本：选项目 → 版本号 → 仓库与基线分支 → 目标；创建 worktree 并拉起分屏
   list [--all]   列出在册 Agent、父子关系与状态
-  open [p/v]     重新拉起版本分屏（已 bind 的 thread 用 codex resume）
-  add [p/v]      给已有版本追加仓库
+  open [p/v]     重新拉起版本分屏（已 bind 的 thread 用 codex resume；--force 覆盖存活检查）
+  add [p/v]      给已有版本追加仓库（先建 worktree，再并入分屏）
+  clean [p/v]    清理版本 worktree（保留本地分支与版本文档）
 
 示例:
   cli aw task new
   cli aw task list
-  cli aw task open im-assistant/1.2.0
+  cli aw task open im-assistant/1.2.0 --force
   cli aw task add im-assistant/1.2.0
+  cli aw task clean im-assistant/1.2.0
 `;
 
 async function projectController(args: string[]): Promise<void> {
@@ -114,6 +123,7 @@ async function taskController(args: string[]): Promise<void> {
           { name: '2. list - 查看在册 Agent', value: 'list' },
           { name: '3. open - 重新拉起版本分屏', value: 'open' },
           { name: '4. add - 追加仓库', value: 'add' },
+          { name: '5. clean - 清理版本 worktree', value: 'clean' },
         ],
       },
     ]);
@@ -136,6 +146,9 @@ async function taskController(args: string[]): Promise<void> {
     case 'add':
       await taskAdd(rest);
       return;
+    case 'clean':
+      await taskClean(rest);
+      return;
     default:
       console.log(`未知 task 子命令: ${action}\n`);
       console.log(TASK_HELP);
@@ -153,10 +166,11 @@ export default async function awController(args: string[] = []): Promise<void> {
         choices: [
           { name: '1. project - 项目与仓库', value: 'project' },
           { name: '2. task - 版本与 Agent 会话', value: 'task' },
-          { name: '3. start - 启动看护服务', value: 'start' },
-          { name: '4. stop - 停止看护服务', value: 'stop' },
-          { name: '5. config - 配置 workspace', value: 'config' },
-          { name: '6. doctor - 体检', value: 'doctor' },
+          { name: '3. status - 查看项目与版本详情', value: 'status' },
+          { name: '4. start - 启动看护服务', value: 'start' },
+          { name: '5. stop - 停止看护服务', value: 'stop' },
+          { name: '6. config - 配置 workspace', value: 'config' },
+          { name: '7. doctor - 体检', value: 'doctor' },
         ],
       },
     ]);
@@ -183,6 +197,9 @@ export default async function awController(args: string[] = []): Promise<void> {
       return;
     case 'config':
       await config(rest);
+      return;
+    case 'status':
+      await status(rest);
       return;
     case 'doctor':
       await doctor();

@@ -11,31 +11,93 @@ import {
   syncProjectSections,
 } from '../src/utils/aw/agents';
 import { buildDoctorReport } from '../src/utils/aw/doctor';
-import {
-  createSplitScript,
-  createTabScript,
-  paneLayoutBody,
-} from '../src/utils/aw/iterm';
+import { createSplitScript, createTabScript, paneLayoutBody } from '../src/utils/aw/iterm';
 import { buildPlist } from '../src/utils/aw/launchd';
 import { summarizeRollout } from '../src/utils/aw/rollout';
 import { classifyScreen } from '../src/utils/aw/screen';
 import { shellQuote } from '../src/utils/aw/shell';
 import { loadProjectRecord, saveProjectRecord } from '../src/utils/aw/store';
+import { filterLaunchSections } from '../src/utils/aw/task';
 import {
   bootstrapVersionDir,
   projectTemplateRoot,
   writeProjectSkeleton,
 } from '../src/utils/aw/templates';
 import { displayWidth, truncateLabel } from '../src/utils/aw/text';
-import { DEFAULT_WATCHDOG_CONFIG, Inspection, ProjectRecord } from '../src/utils/aw/types';
+import {
+  AgentRecord,
+  DEFAULT_WATCHDOG_CONFIG,
+  Inspection,
+  ProjectRecord,
+  RepoRecord,
+} from '../src/utils/aw/types';
 import { decide } from '../src/utils/aw/watchdog';
 import { isValidVersion } from '../src/utils/aw/workspace';
+import {
+  branchPickerChoices,
+  buildRepoPlan,
+  createWorktreesAtomically,
+  expectedWorktreePath,
+  getWorktreeState,
+  isPathInsideWorktreeRoot,
+  listRegisteredWorktrees,
+  orderedBranches,
+  removeWorktreeKeepingBranch,
+  rollbackWorktrees,
+  taskBranchName,
+  validateWorktreePlan,
+  worktreeRootForRepo,
+} from '../src/utils/aw/worktree';
+import {
+  collectTaskAgentRows,
+  collectTaskWorktreeRows,
+  summarizeTaskWorktrees,
+} from '../src/utils/aw/status';
 
 const tmpRoots: string[] = [];
 function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tmpRoots.push(dir);
   return dir;
+}
+
+function makeGitRepo(prefix: string, branch = 'main'): string {
+  const parent = makeTempDir(prefix);
+  const repo = path.join(parent, 'repo');
+  execFileSync('git', ['init', '-b', branch, repo], { stdio: 'ignore' });
+  execFileSync(
+    'git',
+    [
+      '-C',
+      repo,
+      '-c',
+      'user.email=a@b.c',
+      '-c',
+      'user.name=t',
+      'commit',
+      '--allow-empty',
+      '-m',
+      'init',
+    ],
+    { stdio: 'ignore' },
+  );
+  return repo;
+}
+
+function localBranches(repo: string): string[] {
+  return execFileSync(
+    'git',
+    ['-C', repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads'],
+    {
+      encoding: 'utf8',
+    },
+  )
+    .split(/\r?\n/)
+    .filter(Boolean);
+}
+
+function makeRepo(id: string, repoPath: string, role: RepoRecord['role'] = 'backend'): RepoRecord {
+  return { id, name: id, role, path: repoPath, defaultBranch: 'main' };
 }
 
 afterAll(() => {
@@ -55,12 +117,8 @@ describe('aw helpers', () => {
 
   it('computes agent ids', () => {
     expect(agentIdFor('im-assistant', '1.2.0', 'main')).toBe('im-assistant-1.2.0-main');
-    expect(agentIdFor('im-assistant', '1.2.0', 'backend', 'api')).toBe(
-      'im-assistant-1.2.0-api',
-    );
-    expect(agentIdFor('im-assistant', '1.2.0', 'frontend')).toBe(
-      'im-assistant-1.2.0-frontend',
-    );
+    expect(agentIdFor('im-assistant', '1.2.0', 'backend', 'api')).toBe('im-assistant-1.2.0-api');
+    expect(agentIdFor('im-assistant', '1.2.0', 'frontend')).toBe('im-assistant-1.2.0-frontend');
   });
 
   it('parses and renders project headings', () => {
@@ -69,46 +127,66 @@ describe('aw helpers', () => {
     expect(parseProjectHeading('前端(web)')).toEqual({ role: 'frontend', repoId: 'web' });
     expect(parseProjectHeading('其他')).toBeNull();
     const rendered = renderProjectSection(
-      { role: 'backend', repoId: 'api', cwd: '/repo', port: 8080 },
+      { role: 'backend', repoId: 'api', cwd: '/repo' },
       'thread-1',
       'uuid-1',
     );
     expect(rendered).toContain('### 后端（api）');
     expect(rendered).toContain('codex cli session: thread-1');
-    expect(rendered).toContain('本地端口：8080');
     expect(rendered).toContain('iTerm2 session UUID: uuid-1');
+    expect(rendered).toContain('改完代码自动 commit push：是');
+    expect(rendered).not.toContain('端口');
+    expect(rendered).not.toContain('后台启动服务');
+
+    const main = renderProjectSection({ role: 'main', cwd: '/versions/1.0.0' });
+    expect(main).not.toContain('改完代码自动 commit push');
   });
 
   it('syncs project sections: prune main for single repo and stay idempotent', () => {
     const base = `# 文档\n\n## 项目\n\n说明\n\n### 主 Agent\n\n1. 项目目录：\n2. codex cli session: TODO\n3. iTerm2 session UUID: 由 \`cli aw pane\` 自动登记\n\n### 其他\n\n1. 备注\n\n## 附录\n`;
     const single = syncProjectSections(
       base,
-      [{ role: 'backend', repoId: 'api', cwd: '/repo/api', port: 8080 }],
+      [{ role: 'backend', repoId: 'api', cwd: '/repo/api' }],
       { pruneMissing: true },
     );
     expect(single).not.toContain('### 主 Agent');
     expect(single).toContain('### 后端（api）');
     expect(single).toContain('### 其他');
     expect(single).toContain('## 附录');
-    expect(syncProjectSections(single, [{ role: 'backend', repoId: 'api', cwd: '/repo/api' }], { pruneMissing: true })).toBe(
-      single,
-    );
+    expect(single).toContain('改完代码自动 commit push：是');
+    expect(single).not.toContain('本地端口');
+    expect(
+      syncProjectSections(single, [{ role: 'backend', repoId: 'api', cwd: '/repo/api' }], {
+        pruneMissing: true,
+      }),
+    ).toBe(single);
 
     const entries = parseProjectEntries(single);
     expect(entries.api?.cwd).toBe('/repo/api');
-    expect(entries.api?.port).toBe(8080);
 
     const multi = syncProjectSections(
       base,
       [
         { role: 'main', cwd: '/versions/1.0.0' },
-        { role: 'backend', repoId: 'api', cwd: '/repo/api', port: 8080 },
+        { role: 'backend', repoId: 'api', cwd: '/repo/api' },
       ],
       { pruneMissing: true },
     );
     expect(multi).toContain('### 主 Agent');
     expect(multi).toContain('项目目录：/versions/1.0.0');
     expect(parseProjectEntries(multi).main?.cwd).toBe('/versions/1.0.0');
+  });
+
+  it('drops legacy port and service fields when syncing an existing section', () => {
+    const legacy = `# 文档\n\n## 项目\n\n### 后端（api）\n\n1. 项目目录：/repo/api\n2. codex cli session: TODO\n3. iTerm2 session UUID: TODO\n4. 本地端口：8080\n5. 是否要改完代码后在后台启动服务：否\n6. 改完代码自动 commit push：否\n`;
+    const synced = syncProjectSections(
+      legacy,
+      [{ role: 'backend', repoId: 'api', cwd: '/repo/api' }],
+      { pruneMissing: true },
+    );
+    expect(synced).not.toContain('本地端口');
+    expect(synced).not.toContain('后台启动服务');
+    expect(synced).toContain('4. 改完代码自动 commit push：是');
   });
 
   it('shell quotes values safely', () => {
@@ -160,8 +238,9 @@ describe('aw templates and project records', () => {
   it('round-trips project records', () => {
     const workspace = makeTempDir('aw-ws-');
     const record: ProjectRecord = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       id: 'demo',
+      displayName: 'Demo',
       description: 'desc',
       createdAt: '2026-12-22T00:00:00.000Z',
       repos: [
@@ -171,13 +250,453 @@ describe('aw templates and project records', () => {
           role: 'backend',
           path: '/tmp/api',
           defaultBranch: 'main',
-          port: 8080,
         },
       ],
       tasks: [],
     };
     saveProjectRecord(workspace, record);
     expect(loadProjectRecord(workspace, 'demo')).toEqual(record);
+  });
+
+  it('normalizes legacy project records (schema 1, missing displayName, legacy port)', () => {
+    const workspace = makeTempDir('aw-ws-');
+    const dir = path.join(workspace, '.aw', 'projects');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'legacy.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        id: 'legacy',
+        description: '旧项目',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        repos: [
+          {
+            id: 'api',
+            name: 'api',
+            role: 'backend',
+            path: '/tmp/api',
+            defaultBranch: 'main',
+            port: 8080,
+          },
+        ],
+        tasks: [
+          {
+            version: '1.0.0',
+            description: '旧任务',
+            repos: ['api'],
+            createdAt: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      }),
+    );
+    const record = loadProjectRecord(workspace, 'legacy');
+    expect(record?.schemaVersion).toBe(1);
+    expect(record?.displayName).toBe('legacy');
+    expect(record?.repos[0].port).toBe(8080);
+    expect(record?.tasks[0].repoPlans).toBeUndefined();
+  });
+});
+
+describe('aw worktree naming and validation', () => {
+  it('builds fixed branch names and worktree paths', () => {
+    expect(taskBranchName('1.2.0')).toBe('aw-version/1.2.0');
+    expect(worktreeRootForRepo('/work/project/api')).toBe('/work/project/aw-worktrees');
+    expect(expectedWorktreePath('/work/project/api', 'demo', '1.2.0', 'api')).toBe(
+      '/work/project/aw-worktrees/demo/1.2.0/api',
+    );
+    expect(
+      isPathInsideWorktreeRoot('/work/project/api', '/work/project/aw-worktrees/demo/1.2.0/api'),
+    ).toBe(true);
+    expect(isPathInsideWorktreeRoot('/work/project/api', '/work/project/aw-worktrees')).toBe(false);
+    expect(
+      isPathInsideWorktreeRoot('/work/project/api', '/work/project/aw-worktrees-other/demo'),
+    ).toBe(false);
+    expect(isPathInsideWorktreeRoot('/work/project/api', '/work/other/aw-worktrees/demo')).toBe(
+      false,
+    );
+  });
+
+  it('orders branch choices with default and current markers', () => {
+    expect(orderedBranches(['main', 'stable'], 'stable')).toEqual(['stable', 'main']);
+    expect(orderedBranches(['main', 'stable'], 'missing')).toEqual(['main', 'stable']);
+    const choices = branchPickerChoices(['main', 'stable'], 'main', 'stable');
+    expect(choices.map((c) => c.name)).toEqual(['main（默认）', 'stable（当前）']);
+    expect(choices[0].value).toBe('main');
+  });
+
+  it('validates a worktree plan before creation', () => {
+    const repoDir = makeGitRepo('aw-plan-');
+    execFileSync('git', ['-C', repoDir, 'branch', 'stable'], { stdio: 'ignore' });
+    const repo = makeRepo('api', repoDir);
+
+    const plan = buildRepoPlan(repo, 'demo', '1.2.0', 'stable');
+    expect(plan.branch).toBe('aw-version/1.2.0');
+    expect(plan.baselineBranch).toBe('stable');
+    expect(plan.worktreePath).toBe(expectedWorktreePath(repoDir, 'demo', '1.2.0', 'api'));
+    expect(validateWorktreePlan(repo, 'demo', '1.2.0', 'stable')).toEqual([]);
+
+    expect(validateWorktreePlan(repo, 'demo', '1.2.0', 'nope')).toEqual(['基线分支不存在：nope']);
+
+    execFileSync('git', ['-C', repoDir, 'branch', 'aw-version/1.2.0'], { stdio: 'ignore' });
+    expect(validateWorktreePlan(repo, 'demo', '1.2.0', 'stable')).toEqual([
+      '任务分支已存在：aw-version/1.2.0',
+    ]);
+  });
+
+  it('rejects an occupied worktree path', () => {
+    const repoDir = makeGitRepo('aw-plan-path-');
+    const repo = makeRepo('api', repoDir);
+    const worktreePath = expectedWorktreePath(repoDir, 'demo', '1.2.0', 'api');
+    fs.mkdirSync(worktreePath, { recursive: true });
+    expect(validateWorktreePlan(repo, 'demo', '1.2.0', 'main')).toEqual([
+      `worktree 路径已存在或已登记：${worktreePath}`,
+    ]);
+  });
+});
+
+describe('aw worktree creation and cleanup', () => {
+  it('creates worktrees for multiple repos and rolls back on failure', () => {
+    const apiDir = makeGitRepo('aw-create-api-');
+    const webDir = makeGitRepo('aw-create-web-');
+    execFileSync('git', ['-C', apiDir, 'branch', 'stable'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', webDir, 'branch', 'stable'], { stdio: 'ignore' });
+    const api = makeRepo('api', apiDir);
+    const web = makeRepo('web', webDir, 'frontend');
+    const repos = new Map<string, RepoRecord>([
+      ['api', api],
+      ['web', web],
+    ]);
+    const plans = [
+      buildRepoPlan(api, 'demo', '1.2.0', 'stable'),
+      buildRepoPlan(web, 'demo', '1.2.0', 'stable'),
+    ];
+
+    createWorktreesAtomically(repos, plans);
+    const apiState = getWorktreeState(plans[0].worktreePath);
+    expect(apiState.exists).toBe(true);
+    expect(apiState.isGit).toBe(true);
+    expect(apiState.branch).toBe('aw-version/1.2.0');
+    expect(apiState.dirty).toBe(false);
+    expect(localBranches(apiDir)).toContain('aw-version/1.2.0');
+    expect(localBranches(webDir)).toContain('aw-version/1.2.0');
+
+    const freshApiPlan = buildRepoPlan(api, 'demo', '1.3.0', 'stable');
+    const badWebPlan = {
+      ...buildRepoPlan(web, 'demo', '1.3.0', 'stable'),
+      worktreePath: path.join(path.dirname(webDir), 'outside', 'aw-version', 'web'),
+    };
+    expect(() => createWorktreesAtomically(repos, [freshApiPlan, badWebPlan])).toThrow(
+      'aw-worktrees',
+    );
+    expect(fs.existsSync(freshApiPlan.worktreePath)).toBe(false);
+    expect(localBranches(apiDir)).not.toContain('aw-version/1.3.0');
+    expect(localBranches(webDir)).not.toContain('aw-version/1.3.0');
+    expect(
+      listRegisteredWorktrees(apiDir).some((entry) => entry.branch === 'aw-version/1.3.0'),
+    ).toBe(false);
+  });
+
+  it('keeps a pre-existing branch when creation fails', () => {
+    const apiDir = makeGitRepo('aw-existing-branch-api-');
+    const webDir = makeGitRepo('aw-existing-branch-web-');
+    execFileSync('git', ['-C', webDir, 'branch', 'aw-version/1.2.0'], { stdio: 'ignore' });
+    const api = makeRepo('api', apiDir);
+    const web = makeRepo('web', webDir, 'frontend');
+    const repos = new Map<string, RepoRecord>([
+      ['api', api],
+      ['web', web],
+    ]);
+    const plans = [
+      buildRepoPlan(api, 'demo', '1.2.0', 'main'),
+      buildRepoPlan(web, 'demo', '1.2.0', 'main'),
+    ];
+
+    expect(() => createWorktreesAtomically(repos, plans)).toThrow();
+    expect(fs.existsSync(plans[0].worktreePath)).toBe(false);
+    expect(localBranches(apiDir)).not.toContain('aw-version/1.2.0');
+    expect(localBranches(webDir)).toContain('aw-version/1.2.0');
+  });
+
+  it('rolls back worktrees after a later step fails', () => {
+    const repoDir = makeGitRepo('aw-rollback-');
+    const repo = makeRepo('api', repoDir);
+    const plan = buildRepoPlan(repo, 'demo', '1.2.0', 'main');
+    const repos = new Map([['api', repo]]);
+
+    createWorktreesAtomically(repos, [plan]);
+    expect(fs.existsSync(plan.worktreePath)).toBe(true);
+    expect(rollbackWorktrees(repos, [plan], { deleteBranch: () => false })).toEqual([]);
+    expect(fs.existsSync(plan.worktreePath)).toBe(false);
+    expect(localBranches(repoDir)).toContain(plan.branch);
+    expect(listRegisteredWorktrees(repoDir).some((entry) => entry.branch === plan.branch)).toBe(
+      false,
+    );
+
+    execFileSync('git', ['-C', repoDir, 'branch', '-D', plan.branch], { stdio: 'ignore' });
+    createWorktreesAtomically(repos, [plan]);
+    expect(rollbackWorktrees(repos, [plan])).toEqual([]);
+    expect(fs.existsSync(plan.worktreePath)).toBe(false);
+    expect(localBranches(repoDir)).not.toContain(plan.branch);
+  });
+
+  it('removes a worktree while keeping its branch', () => {
+    const repoDir = makeGitRepo('aw-remove-');
+    const repo = makeRepo('api', repoDir);
+    const plan = buildRepoPlan(repo, 'demo', '1.2.0', 'main');
+    createWorktreesAtomically(new Map([['api', repo]]), [plan]);
+
+    fs.writeFileSync(path.join(plan.worktreePath, 'dirty.txt'), 'x');
+    expect(() => removeWorktreeKeepingBranch(repo, plan)).toThrow();
+    expect(fs.existsSync(plan.worktreePath)).toBe(true);
+
+    removeWorktreeKeepingBranch(repo, plan, true);
+    expect(fs.existsSync(plan.worktreePath)).toBe(false);
+    expect(fs.existsSync(plan.worktreePath)).toBe(false);
+    expect(listRegisteredWorktrees(repoDir).some((entry) => entry.branch === plan.branch)).toBe(
+      false,
+    );
+    expect(localBranches(repoDir)).toContain(plan.branch);
+    expect(getWorktreeState(plan.worktreePath).exists).toBe(false);
+  });
+
+  it('refuses paths outside the aw-worktrees root and unregistered directories', () => {
+    const repoDir = makeGitRepo('aw-remove-guard-');
+    const repo = makeRepo('api', repoDir);
+
+    const outside = {
+      ...buildRepoPlan(repo, 'demo', '1.2.0', 'main'),
+      worktreePath: path.join(path.dirname(repoDir), 'elsewhere', 'api'),
+    };
+    fs.mkdirSync(outside.worktreePath, { recursive: true });
+    expect(() => removeWorktreeKeepingBranch(repo, outside)).toThrow('aw-worktrees');
+    expect(fs.existsSync(outside.worktreePath)).toBe(true);
+
+    const unregistered = buildRepoPlan(repo, 'demo', '1.3.0', 'main');
+    fs.mkdirSync(unregistered.worktreePath, { recursive: true });
+    expect(() => removeWorktreeKeepingBranch(repo, unregistered)).toThrow(
+      '不是该仓库登记的 worktree',
+    );
+    expect(fs.existsSync(unregistered.worktreePath)).toBe(true);
+  });
+});
+
+describe('aw status helpers', () => {
+  function statusTask(plans?: ProjectRecord['tasks'][number]['repoPlans']) {
+    return { version: '1.2.0', description: 'x', repos: ['api'], createdAt: '', repoPlans: plans };
+  }
+
+  it('summarizes worktree states for v2 tasks', () => {
+    const repoDir = makeGitRepo('aw-status-');
+    const repo = makeRepo('api', repoDir);
+    const plan = buildRepoPlan(repo, 'demo', '1.2.0', 'main');
+    const task = statusTask([plan]);
+    const project: ProjectRecord = {
+      schemaVersion: 2,
+      id: 'demo',
+      displayName: 'Demo',
+      description: '',
+      createdAt: '',
+      repos: [repo],
+      tasks: [task],
+    };
+    createWorktreesAtomically(new Map([['api', repo]]), [plan]);
+
+    let rows = collectTaskWorktreeRows(project, task);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].legacy).toBe(false);
+    expect(rows[0].branch).toBe('aw-version/1.2.0');
+    expect(rows[0].baselineBranch).toBe('main');
+    expect(summarizeTaskWorktrees(rows)).toEqual({
+      total: 1,
+      ready: 1,
+      dirty: 0,
+      missing: 0,
+      cleaned: 0,
+      legacy: false,
+    });
+
+    fs.writeFileSync(path.join(plan.worktreePath, 'wip.txt'), 'x');
+    rows = collectTaskWorktreeRows(project, task);
+    expect(summarizeTaskWorktrees(rows).dirty).toBe(1);
+
+    plan.cleanedAt = '2026-12-23T00:00:00.000Z';
+    rows = collectTaskWorktreeRows(project, task);
+    expect(rows[0].cleaned).toBe(true);
+    expect(summarizeTaskWorktrees(rows)).toEqual({
+      total: 1,
+      ready: 0,
+      dirty: 0,
+      missing: 0,
+      cleaned: 1,
+      legacy: false,
+    });
+  });
+
+  it('falls back to repo directories for legacy tasks', () => {
+    const repoDir = makeGitRepo('aw-status-legacy-');
+    const repo = makeRepo('api', repoDir);
+    const task = statusTask(undefined);
+    const project: ProjectRecord = {
+      schemaVersion: 1,
+      id: 'legacy',
+      displayName: 'legacy',
+      description: '',
+      createdAt: '',
+      repos: [repo],
+      tasks: [task],
+    };
+
+    const rows = collectTaskWorktreeRows(project, task);
+    expect(rows[0].legacy).toBe(true);
+    expect(rows[0].worktreePath).toBe(repoDir);
+    expect(rows[0].state.branch).toBe('main');
+    expect(summarizeTaskWorktrees(rows).legacy).toBe(true);
+  });
+
+  it('drops cleaned worktree sections before launching', () => {
+    const sections = [
+      { role: 'main' as const, cwd: '/versions/1.2.0' },
+      { role: 'backend' as const, repoId: 'api', cwd: '/wt/api' },
+      { role: 'frontend' as const, repoId: 'web', cwd: '/wt/web' },
+    ];
+    const plans = [
+      buildRepoPlan(makeRepo('api', '/w/api'), 'demo', '1.2.0', 'main'),
+      { ...buildRepoPlan(makeRepo('web', '/w/web'), 'demo', '1.2.0', 'main'), cleanedAt: 'x' },
+    ];
+    const launch = filterLaunchSections(sections, plans);
+    expect(launch.map((section) => section.repoId || section.role)).toEqual(['main', 'api']);
+  });
+
+  it('collects agent rows with bind and liveness', () => {
+    const project: ProjectRecord = {
+      schemaVersion: 2,
+      id: 'demo',
+      displayName: 'Demo',
+      description: '',
+      createdAt: '',
+      repos: [],
+      tasks: [statusTask([])],
+    };
+    const agent = (overrides: Partial<AgentRecord>): AgentRecord => ({
+      agentId: 'demo-1.2.0-api',
+      project: 'demo',
+      version: '1.2.0',
+      repoId: 'api',
+      role: 'backend',
+      cwd: '/w',
+      parentId: null,
+      sessionUuid: 'u1',
+      tty: '',
+      threadId: 't1',
+      branch: 'aw-version/1.2.0',
+      registeredAt: 0,
+      updatedAt: 0,
+      ...overrides,
+    });
+    const agents = [
+      agent({}),
+      agent({
+        agentId: 'demo-1.2.0-web',
+        repoId: 'web',
+        role: 'frontend',
+        sessionUuid: 'u2',
+        threadId: '',
+      }),
+      agent({ agentId: 'other-1.0.0-api', project: 'other', version: '1.0.0', sessionUuid: 'u3' }),
+    ];
+
+    const rows = collectTaskAgentRows(project, project.tasks[0], agents, new Set(['u1']));
+    expect(rows.map((row) => row.agentId)).toEqual(['demo-1.2.0-api', 'demo-1.2.0-web']);
+    expect(rows[0].bound).toBe(true);
+    expect(rows[0].alive).toBe(true);
+    expect(rows[1].bound).toBe(false);
+    expect(rows[1].alive).toBe(false);
+
+    const unknown = collectTaskAgentRows(project, project.tasks[0], agents, null);
+    expect(unknown[0].alive).toBeNull();
+  });
+});
+
+describe('aw doctor worktree checks', () => {
+  function setupWorkspace() {
+    const workspace = makeTempDir('aw-doctor-ws-');
+    const repoDir = makeGitRepo('aw-doctor-repo-');
+    const repo = makeRepo('api', repoDir);
+    const plan = buildRepoPlan(repo, 'demo', '1.0.0', 'main');
+    saveProjectRecord(workspace, {
+      schemaVersion: 2,
+      id: 'demo',
+      displayName: 'Demo',
+      description: 'desc',
+      createdAt: '',
+      repos: [repo],
+      tasks: [
+        { version: '1.0.0', description: 'x', repos: ['api'], createdAt: '', repoPlans: [plan] },
+      ],
+    });
+    writeProjectSkeleton(workspace, 'demo', 'desc', 'Demo');
+    const dir = bootstrapVersionDir(workspace, 'demo', '1.0.0', 'x', 'Demo');
+    fs.writeFileSync(
+      path.join(dir, 'AGENTS.md'),
+      syncProjectSections(
+        fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8'),
+        [{ role: 'backend', repoId: 'api', cwd: plan.worktreePath }],
+        { pruneMissing: true },
+      ),
+    );
+    return { workspace, repoDir, repo, plan };
+  }
+
+  it('reports healthy v2 worktrees and flags missing ones', () => {
+    const { workspace, repo, plan } = setupWorkspace();
+    createWorktreesAtomically(new Map([['api', repo]]), [plan]);
+    const report = buildDoctorReport({
+      workspace,
+      sessions: [],
+      launchdLoaded: true,
+      registry: { version: 1, agents: {} },
+    });
+    expect(report.checks.find((c) => c.name === 'task_worktree:demo/1.0.0/api')?.status).toBe('ok');
+    expect(report.checks.some((c) => c.status === 'error')).toBe(false);
+
+    fs.rmSync(plan.worktreePath, { recursive: true, force: true });
+    const broken = buildDoctorReport({
+      workspace,
+      sessions: [],
+      launchdLoaded: true,
+      registry: { version: 1, agents: {} },
+    });
+    expect(broken.ok).toBe(false);
+    expect(broken.checks.find((c) => c.name === 'task_worktree:demo/1.0.0/api')?.status).toBe(
+      'error',
+    );
+  });
+
+  it('accepts cleaned worktrees and warns on legacy tasks', () => {
+    const { workspace, repo, plan } = setupWorkspace();
+    createWorktreesAtomically(new Map([['api', repo]]), [plan]);
+    const record = loadProjectRecord(workspace, 'demo')!;
+    record.tasks[0].repoPlans![0].cleanedAt = '2026-12-23T00:00:00.000Z';
+    saveProjectRecord(workspace, record);
+    const cleaned = buildDoctorReport({
+      workspace,
+      sessions: [],
+      launchdLoaded: true,
+      registry: { version: 1, agents: {} },
+    });
+    expect(cleaned.ok).toBe(true);
+    expect(cleaned.checks.some((c) => c.name === 'task_worktree:demo/1.0.0/api')).toBe(false);
+
+    record.tasks[0].repoPlans = undefined;
+    saveProjectRecord(workspace, record);
+    const legacy = buildDoctorReport({
+      workspace,
+      sessions: [],
+      launchdLoaded: true,
+      registry: { version: 1, agents: {} },
+    });
+    expect(legacy.checks.find((c) => c.name === 'task_worktree:demo/1.0.0')?.status).toBe('warn');
+    expect(legacy.ok).toBe(true);
   });
 });
 
@@ -200,10 +719,7 @@ describe('aw screen and watchdog decisions', () => {
   });
 
   it('detects 429 evidence', () => {
-    const info = classifyScreen(
-      'stream error: 429 Too Many Requests',
-      DEFAULT_WATCHDOG_CONFIG,
-    );
+    const info = classifyScreen('stream error: 429 Too Many Requests', DEFAULT_WATCHDOG_CONFIG);
     expect(info.errorEvidence).toBe(true);
     expect(info.evidence.toLowerCase()).toContain('429');
   });
@@ -340,9 +856,7 @@ describe('aw iTerm layout and launchd plist', () => {
     expect(paneLayoutBody(3)).toContain('split vertically');
     expect(createTabScript(0)).toBeNull();
     expect(createTabScript(2)).toContain('create tab');
-    expect(createSplitScript('EEBE6EF0-C2B7-456E-9722-FA4BE458A219')).toContain(
-      'split vertically',
-    );
+    expect(createSplitScript('EEBE6EF0-C2B7-456E-9722-FA4BE458A219')).toContain('split vertically');
   });
 
   it('builds a launchd plist', () => {
@@ -367,6 +881,7 @@ describe('aw doctor', () => {
     const record: ProjectRecord = {
       schemaVersion: 1,
       id: 'demo',
+      displayName: 'demo',
       description: 'desc',
       createdAt: '',
       repos: [
@@ -376,7 +891,6 @@ describe('aw doctor', () => {
           role: 'backend',
           path: repo,
           defaultBranch: 'main',
-          port: 8080,
         },
       ],
       tasks: [{ version: '1.0.0', description: 'x', repos: ['api'], createdAt: '' }],
@@ -386,7 +900,18 @@ describe('aw doctor', () => {
     execFileSync('git', ['init', '-b', 'main', repo], { stdio: 'ignore' });
     execFileSync(
       'git',
-      ['-C', repo, '-c', 'user.email=a@b.c', '-c', 'user.name=t', 'commit', '--allow-empty', '-m', 'init'],
+      [
+        '-C',
+        repo,
+        '-c',
+        'user.email=a@b.c',
+        '-c',
+        'user.name=t',
+        'commit',
+        '--allow-empty',
+        '-m',
+        'init',
+      ],
       { stdio: 'ignore' },
     );
     const dir = bootstrapVersionDir(workspace, 'demo', '1.0.0', 'x');
@@ -394,7 +919,7 @@ describe('aw doctor', () => {
       path.join(dir, 'AGENTS.md'),
       syncProjectSections(
         fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8'),
-        [{ role: 'backend', repoId: 'api', cwd: repo, port: 8080 }],
+        [{ role: 'backend', repoId: 'api', cwd: repo }],
         { pruneMissing: true },
       ),
     );

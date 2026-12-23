@@ -83,23 +83,26 @@ try { execSync('uv sync', { stdio: 'inherit' }); } catch {}
 
 ### aw - Agent Workspace 任务编排
 
-管理 agent-workspace 的目录与仓库元数据，并在 iTerm2 当前窗口的 tab 里按布局拉起 Codex 会话（单仓库只起子 Agent；多仓库 main-top：主 Agent 顶部整行，子 Agent 在下）。
+管理 agent-workspace 的目录与仓库元数据；每个版本按仓库创建独立 worktree，并在 iTerm2 当前窗口的 tab 里按布局拉起 Codex 会话（单仓库只起子 Agent；多仓库 main-top：主 Agent 顶部整行，子 Agent 在下）。
 
 | 命令 | 说明 |
 | --- | --- |
-| `project init` | 从内置模板新建项目（`AGENTS.md`、`README.md`、`common/`、`_template/`、`versions/`） |
-| `project list` | 列出项目及已登记的仓库（ID / 角色 / 路径 / 默认分支 / 端口） |
-| `project add` | 给项目登记仓库（路径自动探测默认分支，可选端口） |
-| `task new` | 选项目 → 输入版本号 → 选仓库 → 写目标，复制 `_template/` 新建版本并拉起 iTerm 分屏 |
+| `project init` | 新建项目：输入项目 ID、短名与描述，从内置模板生成项目骨架 |
+| `project list` | 列出项目及已登记的仓库（ID / 角色 / 路径 / 默认分支） |
+| `project add` | 给项目登记仓库（路径需为 git 仓库，从本地分支选择默认分支，同一仓库不可重复登记） |
+| `task new` | 选项目 → 输入版本号 → 选仓库与基线分支 → 写目标，创建 `aw-version/<version>` worktree 并拉起 iTerm 分屏 |
 | `task list [--all]` | 列出在册 Agent、父子关系、状态与 bind 情况 |
-| `task open [p/v]` | 在当前 iTerm 窗口新 tab 重新拉起版本分屏（已 bind 的用 `codex resume`） |
-| `task add [p/v]` | 给已有版本追加仓库（单仓库升多仓库时重建 main-top） |
+| `task open [p/v]` | 在当前 iTerm 窗口新 tab 重新拉起版本分屏（已 bind 的用 `codex resume`；`--force` 覆盖存活会话检查） |
+| `task add [p/v]` | 给已有版本追加仓库（先建 worktree，再并入 main 分屏或重建 main-top） |
+| `task clean [p/v]` | 清理版本 worktree（保留本地分支与版本文档；脏目录需二次确认） |
+| `status [p \| p/v]` | 查看项目与版本详情：worktree 状态、Agent bind 与存活状态 |
 | `start` / `stop` | 启动 / 停止 429 自动续跑看护（launchd `com.wireless.agent-watchdog`） |
 | `config [path]` | 查看 / 配置 workspace 目录（保存在 `~/.aiclirc` 的 `aw.workspace`） |
-| `doctor` | 体检 workspace 元数据、AGENTS.md、registry、iTerm/launchd 一致性 |
+| `doctor` | 体检 workspace 元数据、AGENTS.md、worktree、registry、iTerm/launchd 一致性 |
 | `pane` / `bind` / `check` | 内部命令：记录 iTerm session、绑定 Codex thread、看护巡检 |
 
 - 项目与版本元数据保存在 `<workspace>/.aw/projects/<project>.json`，运行态（registry / state / logs / panes）在 `~/.aw/`。
+- 任务 worktree 固定放在各仓库父目录的 `aw-worktrees/<project>/<version>/<repoId>`，分支固定为 `aw-version/<version>`；所有仓库默认自动 commit + push（写入版本 `AGENTS.md`，cli 不代为执行）。
 - 版本 `AGENTS.md` 的 `## 项目` 小节由 `task new` / `task add` / `bind` 自动维护，记录每个 Agent 的目录、Codex thread 与 iTerm2 session UUID。
 - 429 判定沿用「优先看 rollout 的 task_started/task_complete/turn_aborted 事件 + 屏幕证据」的口径，按退避与日/轮预算自动补发续跑，不检查任务产物。
 

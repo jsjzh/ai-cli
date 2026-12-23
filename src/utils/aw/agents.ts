@@ -27,7 +27,6 @@ export interface ProjectEntry {
   repoId: string;
   title: string;
   cwd: string;
-  port: number | null;
   threadId: string;
   sessionUuid: string;
 }
@@ -36,7 +35,6 @@ export interface SectionEntry {
   role: AgentRole;
   repoId?: string;
   cwd?: string;
-  port?: number | null;
   threadId?: string;
   sessionUuid?: string;
 }
@@ -113,7 +111,6 @@ export function parseProjectEntries(text: string): Record<string, ProjectEntry> 
     const key = repoId || role;
     const cwdRaw = grabField(block.body, /项目目录[：:]\s*(.+)$/m);
     const cwd = cwdRaw && !cwdRaw.includes('<') ? expandHome(cwdRaw) : '';
-    const portRaw = grabField(block.body, /本地端口[：:]\s*(\d+)/m);
     const threadRaw = grabField(block.body, /codex cli session[：:]\s*(.+)$/m);
     const uuidRaw = grabField(block.body, /iTerm2? session UUID[：:]\s*(.+)$/m);
     const validThread =
@@ -127,7 +124,6 @@ export function parseProjectEntries(text: string): Record<string, ProjectEntry> 
       repoId,
       title: block.title,
       cwd,
-      port: portRaw ? Number(portRaw) : null,
       threadId: validThread,
       sessionUuid: validUuid,
     };
@@ -148,13 +144,42 @@ export function renderProjectSection(entry: SectionEntry, threadId = '', session
     `3. iTerm2 session UUID: ${sessionUuid || entry.sessionUuid || 'TODO'}`,
   ];
   if (role !== 'main') {
-    lines.push(
-      `4. 本地端口：${entry.port ?? ''}`,
-      '5. 是否要改完代码后在后台启动服务：否',
-      '6. 改完代码自动 commit push：是',
-    );
+    lines.push('4. 改完代码自动 commit push：是');
   }
   return lines.join('\n');
+}
+
+function removeNumberedLines(body: string, pattern: RegExp): string {
+  return body
+    .split('\n')
+    .filter((line) => !pattern.test(line))
+    .join('\n');
+}
+
+function renumberNumberedLines(body: string): string {
+  let index = 1;
+  return body
+    .split('\n')
+    .map((line) => {
+      const match = /^(\s*)\d+\.(\s+)(.*)$/.exec(line);
+      if (!match) return line;
+      return `${match[1]}${index++}.${match[2]}${match[3]}`;
+    })
+    .join('\n');
+}
+
+function ensureRepoPolicyFields(body: string): string {
+  let next = removeNumberedLines(
+    body,
+    /^\s*\d+\.\s*(?:本地端口|是否要改完代码后在后台启动服务|是否后台启动服务)[：:]/,
+  );
+  const policyLine = /^(\s*\d+\.\s*)改完代码自动 commit push[：:]\s*.*$/m;
+  if (policyLine.test(next)) {
+    next = next.replace(policyLine, '$1改完代码自动 commit push：是');
+  } else {
+    next = `${next.trimEnd()}\n4. 改完代码自动 commit push：是`;
+  }
+  return renumberNumberedLines(next);
 }
 
 function setBlockField(body: string, label: string, value: string): string {
@@ -206,7 +231,6 @@ export function syncProjectSections(
     const entry = wanted.get(key)!;
     let body = block.body;
     if (entry.cwd) body = setBlockField(body, '项目目录', `项目目录：${entry.cwd}`);
-    if (entry.port != null) body = setBlockField(body, '本地端口', `本地端口：${entry.port}`);
     if (entry.threadId) {
       body = setBlockField(body, 'codex cli session', `codex cli session: ${entry.threadId}`);
     }
@@ -217,6 +241,7 @@ export function syncProjectSections(
         `iTerm2 session UUID: ${entry.sessionUuid}`,
       );
     }
+    if (entry.role !== 'main') body = ensureRepoPolicyFields(body);
     updated.push({ title: block.title, body });
     placed.add(key);
   }
