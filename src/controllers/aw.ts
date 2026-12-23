@@ -15,6 +15,7 @@ import taskClean from '../services/aw/task-clean';
 import taskList from '../services/aw/task-list';
 import taskNew from '../services/aw/task-new';
 import taskOpen from '../services/aw/task-open';
+import taskWait from '../services/aw/task-wait';
 
 export const AW_HELP = `Agent Workspace 任务编排（aw）:
   project init          新建项目（短名 + 描述，从内置模板复制 project 骨架）
@@ -25,6 +26,7 @@ export const AW_HELP = `Agent Workspace 任务编排（aw）:
   task open [p/v]       重新拉起某个版本的 iTerm tab 分屏（--force 覆盖存活会话检查，--new 强制新会话）
   task add [p/v]        给已有版本追加仓库（先建 worktree，再并入或重建 main-top 布局）
   task clean [p/v]      清理版本 worktree（保留本地分支与版本文档）
+  task wait [p/v]       阻塞等待子 Agent 结束（供主 Agent 调用；429 交由 watchdog）
   status [p | p/v]      查看项目与版本详情（worktree、Agent bind 与存活状态）
   start / stop          启动 / 停止 429 看护服务（launchd）
   config [path]         查看或配置 workspace 目录（保存在 ~/.aiclirc 的 aw.workspace）
@@ -64,6 +66,7 @@ const TASK_HELP = `aw task 子命令:
   open [p/v]     重新拉起版本分屏（已 bind 的 thread 用 codex resume；--force 覆盖存活检查）
   add [p/v]      给已有版本追加仓库（先建 worktree，再并入分屏）
   clean [p/v]    清理版本 worktree（保留本地分支与版本文档）
+  wait [p/v]     阻塞等待子 Agent 结束（主 Agent 调用；--timeout 秒 --interval 秒）
 
 示例:
   cli aw task new
@@ -71,6 +74,7 @@ const TASK_HELP = `aw task 子命令:
   cli aw task open im-assistant/1.2.0 --force
   cli aw task add im-assistant/1.2.0
   cli aw task clean im-assistant/1.2.0
+  cli aw task wait im-assistant/1.2.0 --timeout 1800
 `;
 
 async function projectController(args: string[]): Promise<void> {
@@ -148,6 +152,9 @@ async function taskController(args: string[]): Promise<void> {
       return;
     case 'clean':
       await taskClean(rest);
+      return;
+    case 'wait':
+      await taskWait(rest);
       return;
     default:
       console.log(`未知 task 子命令: ${action}\n`);

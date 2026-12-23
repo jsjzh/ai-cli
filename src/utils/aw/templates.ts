@@ -46,6 +46,43 @@ export function replacePlaceholders(text: string, values: PlaceholderValues): st
   return out;
 }
 
+const TASK_WAIT_GUIDANCE =
+  '- 本 workspace 用 `cli aw task wait` 执行真实阻塞等待；若 shell 工具返回仍在运行的会话，继续等待该会话退出，不能把“命令已启动”当成等待完成。';
+
+function injectTaskWaitGuidance(versionDirectory: string): void {
+  const file = path.join(versionDirectory, 'AGENTS.md');
+  if (!fs.existsSync(file)) return;
+  const text = fs.readFileSync(file, 'utf8');
+  if (text.includes('cli aw task wait')) return;
+
+  const lines = text.split('\n');
+  const sectionStart = lines.findIndex((line) => line.trim() === '## 任务编排');
+  if (sectionStart >= 0) {
+    let sectionEnd = sectionStart + 1;
+    while (sectionEnd < lines.length && !lines[sectionEnd].startsWith('## ')) sectionEnd++;
+    const genericWait = lines.findIndex(
+      (line, index) =>
+        index > sectionStart && index < sectionEnd && line.includes('确认子 Agent 已进入执行后'),
+    );
+    const dispatchCheck = lines.findIndex(
+      (line, index) =>
+        index > sectionStart &&
+        index < sectionEnd &&
+        line.startsWith('- 下发后必须确认子 Agent 真正进入执行'),
+    );
+    let insertAt =
+      genericWait >= 0 ? genericWait + 1 : dispatchCheck >= 0 ? dispatchCheck + 1 : sectionEnd;
+    if (insertAt === sectionEnd) {
+      while (insertAt > sectionStart + 1 && lines[insertAt - 1].trim() === '') insertAt--;
+    }
+    lines.splice(insertAt, 0, TASK_WAIT_GUIDANCE);
+    fs.writeFileSync(file, lines.join('\n'), 'utf8');
+    return;
+  }
+
+  fs.writeFileSync(file, `${text.trimEnd()}\n\n## 等待子 Agent\n${TASK_WAIT_GUIDANCE}\n`, 'utf8');
+}
+
 function replacePlaceholdersInDir(
   dir: string,
   values: PlaceholderValues,
@@ -108,6 +145,7 @@ export function bootstrapVersionDir(
   }
   copyDirRecursive(src, dst);
   replacePlaceholdersInDir(dst, { project: displayName, version, description });
+  injectTaskWaitGuidance(dst);
   try {
     fs.chmodSync(path.join(dst, '任务通讯'), 0o700);
   } catch {

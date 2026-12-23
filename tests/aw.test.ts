@@ -32,6 +32,13 @@ import {
   RepoRecord,
 } from '../src/utils/aw/types';
 import { decide } from '../src/utils/aw/watchdog';
+import {
+  decideWait,
+  findCurrentMainAgent,
+  isAgentWorkingState,
+  parseSecondsFlag,
+  selectWaitAgents,
+} from '../src/utils/aw/wait';
 import { isValidVersion } from '../src/utils/aw/workspace';
 import {
   branchPickerChoices,
@@ -214,6 +221,7 @@ describe('aw templates and project records', () => {
     const agents = fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8');
     expect(agents).toContain('现在在 1.2.1 版本');
     expect(agents).not.toContain('TODO 版本');
+    expect(agents.match(/cli aw task wait/g)).toHaveLength(1);
     const readme = fs.readFileSync(path.join(dir, 'README.md'), 'utf8');
     expect(readme).toContain('新版本目标');
     expect(readme).toContain('demo 1.2.1');
@@ -221,6 +229,21 @@ describe('aw templates and project records', () => {
     expect(readme).not.toContain('<description>');
     const mode = fs.statSync(path.join(dir, '任务通讯')).mode & 0o777;
     expect(mode).toBe(0o700);
+  });
+
+  it('injects task wait guidance into versions created from older templates', () => {
+    const workspace = makeTempDir('aw-ws-');
+    const projectRoot = writeProjectSkeleton(workspace, 'demo', '演示项目');
+    const templateFile = path.join(projectRoot, '_template', 'AGENTS.md');
+    fs.writeFileSync(
+      templateFile,
+      '# <project> <version> 协作约定\n\n## 任务编排\n\n- 下发后必须确认子 Agent 真正进入执行。\n\n## iTerm2 会话协作\n',
+      'utf8',
+    );
+    const dir = bootstrapVersionDir(workspace, 'demo', '1.2.2', '旧模板');
+    const agents = fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8');
+    expect(agents).toContain('cli aw task wait');
+    expect(agents).toContain('## iTerm2 会话协作');
   });
 
   it('keeps CLI tooling out of built-in templates', () => {
@@ -962,5 +985,115 @@ describe('aw option label truncation', () => {
     expect(truncateLabel('中文中文中文', 5)).toBe('中文…');
     expect(truncateLabel('中文中文中文', 4)).toBe('中…');
     expect(truncateLabel('abc', 1)).toBe('…');
+  });
+});
+
+describe('aw task wait helpers', () => {
+  function makeAgent(overrides: Partial<AgentRecord> = {}): AgentRecord {
+    return {
+      agentId: 'demo-1.0.0-main',
+      project: 'demo',
+      version: '1.0.0',
+      repoId: '',
+      role: 'main',
+      cwd: '/tmp/demo/versions/1.0.0',
+      parentId: null,
+      sessionUuid: 'uuid-main',
+      tty: '/dev/ttys001',
+      threadId: 'thread-main',
+      branch: '',
+      registeredAt: 1,
+      updatedAt: 1,
+      ...overrides,
+    };
+  }
+
+  it('parses integer second flags with bounds', () => {
+    expect(parseSecondsFlag(undefined, 1800, 0)).toBe(1800);
+    expect(parseSecondsFlag('60', 1800, 0)).toBe(60);
+    expect(parseSecondsFlag('0', 1800, 0)).toBe(0);
+    expect(parseSecondsFlag('-1', 1800, 0)).toBeNull();
+    expect(parseSecondsFlag('abc', 1800, 0)).toBeNull();
+    expect(parseSecondsFlag(true, 1800, 0)).toBeNull();
+    expect(parseSecondsFlag('0', 5, 1)).toBeNull();
+  });
+
+  it('identifies the current main agent by thread or cwd', () => {
+    const main = makeAgent();
+    const sub = makeAgent({
+      agentId: 'demo-1.0.0-api',
+      role: 'backend',
+      repoId: 'api',
+      threadId: 'thread-sub',
+      cwd: '/tmp/demo/aw-worktrees/demo/1.0.0/api',
+      parentId: main.agentId,
+    });
+    expect(findCurrentMainAgent([main, sub], { threadId: 'thread-main' })?.agentId).toBe(
+      main.agentId,
+    );
+    expect(findCurrentMainAgent([main, sub], { cwd: main.cwd })?.agentId).toBe(main.agentId);
+    expect(findCurrentMainAgent([main, sub], { threadId: 'thread-sub' })).toBeNull();
+  });
+
+  it('selects child agents of one task and excludes main', () => {
+    const main = makeAgent();
+    const api = makeAgent({
+      agentId: 'demo-1.0.0-api',
+      role: 'backend',
+      repoId: 'api',
+      threadId: 'thread-api',
+      parentId: main.agentId,
+    });
+    const web = makeAgent({
+      agentId: 'demo-1.0.0-web',
+      role: 'frontend',
+      repoId: 'web',
+      threadId: 'thread-web',
+      parentId: main.agentId,
+    });
+    const other = makeAgent({
+      agentId: 'demo-1.0.0-other',
+      role: 'backend',
+      repoId: 'other',
+      threadId: 'thread-other',
+      parentId: 'another-main',
+    });
+    expect(selectWaitAgents([main, web, api, other], { ...main, parentId: main.agentId })).toEqual([
+      api,
+      web,
+    ]);
+  });
+
+  it('decides when to return from wait', () => {
+    expect(isAgentWorkingState('running')).toBe(true);
+    expect(isAgentWorkingState('between_steps')).toBe(true);
+    expect(isAgentWorkingState('completed')).toBe(false);
+
+    expect(decideWait(['running', 'between_steps'], true)).toEqual({
+      done: false,
+      reason: 'waiting',
+    });
+    expect(decideWait(['completed', 'running'], true)).toEqual({
+      done: false,
+      reason: 'waiting',
+    });
+    expect(decideWait(['completed', 'completed'], true)).toEqual({
+      done: true,
+      reason: 'all_completed',
+    });
+    expect(decideWait(['completed', 'input_pending'], true)).toEqual({
+      done: true,
+      reason: 'attention',
+    });
+    expect(decideWait(['aborted_429', 'running'], true)).toEqual({
+      done: false,
+      reason: 'waiting',
+    });
+    expect(decideWait(['aborted_429', 'running'], false)).toEqual({
+      done: true,
+      reason: 'attention',
+    });
+    expect(decideWait(['aborted_other'], true)).toEqual({ done: true, reason: 'attention' });
+    expect(decideWait([], true)).toEqual({ done: true, reason: 'all_completed' });
   });
 });

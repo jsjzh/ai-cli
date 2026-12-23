@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.11] - 2026-12-23
+
+### 功能补全
+
+- **aw task wait**: 新增 `cli aw task wait [p/v]` 阻塞等待命令（供主 Agent 调用）：默认按当前 Codex thread 识别主 Agent，实际轮询子 Agent 的 running / between_steps / completed 等状态，全部完成或出现需要处理的状态后返回；支持 `--timeout` 与 `--interval`，`aborted_429` 在 watchdog 已加载时继续等待自动续跑
+- **aw templates**: 版本模板保留通用的阻塞等待约束，生成版本 `AGENTS.md` 时注入 `cli aw task wait` 指引；若 shell 工具返回仍在运行的会话，主 Agent 必须继续等待会话退出。429 只交给 watchdog，不手工重复补发
+
 ## [1.2.10] - 2026-12-23
 
 ### 功能补全
