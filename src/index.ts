@@ -8,6 +8,7 @@ import gsController from './controllers/gs';
 import nodeController from './controllers/node';
 import soucheController from './controllers/souche';
 import { bumpStats, showStats } from './utils/stats';
+import { isVersionRequest } from './utils/cli-args';
 import { version } from '../package.json';
 
 inquirer.registerPrompt('search-list', SearchList);
@@ -98,7 +99,7 @@ async function main() {
   const args = process.argv.slice(2);
   bumpStats(args.find((a) => !a.startsWith('-')) ?? 'menu');
 
-  if (args.includes('--version') || args.includes('-v')) {
+  if (isVersionRequest(args)) {
     console.log(`v${version}`);
     return;
   }
