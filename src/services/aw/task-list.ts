@@ -34,7 +34,7 @@ export default async function taskList(args: string[] = []): Promise<void> {
     .map((agent) => {
       const st = state.agents[agent.agentId] ?? {};
       const alive = live ? live.has(agent.sessionUuid) : true;
-      // 新会话要等用户第一次输入才产生 Codex thread，此时不是异常，是等待补绑。
+      // 新会话尚未绑定会话 ID（Codex 需首次输入后才产生 thread），此时不是异常，是等待补绑。
       const pending = alive && !agent.threadId;
       const agentState = !alive
         ? 'session_gone'
@@ -112,14 +112,14 @@ export default async function taskList(args: string[] = []): Promise<void> {
       formatTime(row.lastCheckAt),
       row.parentId ?? '-',
       row.sessionUuid || '-',
-      row.threadId || (row.pending ? '待首次输入' : '未 bind'),
+      row.threadId || (row.pending ? '待绑定' : '未 bind'),
     ]);
   }
   console.log(table.toString());
   if (visible.some((row) => row.pending)) {
     console.log(
       pc.dim(
-        '待首次输入：新会话要等第一次输入才产生会话 ID（Codex 为 thread），在对应分屏发送第一条消息后会自动绑定（无需手动 bind）。',
+        '待绑定：新会话尚未绑定会话 ID。Codex 需发送第一条消息后才产生 thread；Qoder CN 启动后写入 state.json；自动补绑会接管（无需手动 bind）。',
       ),
     );
   }

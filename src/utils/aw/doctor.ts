@@ -314,6 +314,12 @@ export function buildDoctorReport(deps: DoctorDeps): DoctorReport {
     const adapter = findRuntime(runtimeId);
     if (!adapter) {
       push(`agent_runtime:${agent.agentId}`, 'error', `未知 Agent runtime：${runtimeId}`);
+    } else if (!adapter.isAvailable()) {
+      push(
+        `agent_runtime_available:${agent.agentId}`,
+        'warn',
+        `未检测到 ${adapter.label} 可执行命令（PATH / 已知安装路径）`,
+      );
     }
     if (!agent.threadId) {
       const alive = Boolean(
@@ -323,7 +329,7 @@ export function buildDoctorReport(deps: DoctorDeps): DoctorReport {
         `agent_thread:${agent.agentId}`,
         'warn',
         alive
-          ? '新会话尚未产生会话 ID（在分屏发送第一条消息后会自动绑定）'
+          ? '新会话尚未绑定会话 ID（Codex 需首次输入产生 thread，Qoder CN 启动后写入 state.json；自动补绑会接管）'
           : '尚未 cli aw bind 绑定会话',
       );
     } else if (adapter && !adapter.hasSessionEvidence(agent.threadId)) {

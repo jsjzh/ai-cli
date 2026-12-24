@@ -280,8 +280,8 @@ export default async function taskNew(): Promise<void> {
       console.log(
         pc.dim(
           watching
-            ? '\n新会话要等第一次输入才会产生会话 ID（Codex 为 thread）：在对应分屏发送第一条消息后会自动补绑（后台监听已启动，无需手动 bind）。'
-            : '\n新会话要等第一次输入才会产生会话 ID（Codex 为 thread）：在对应分屏发送第一条消息后，执行 cli aw task list 会自动补绑；也可 cli aw bind 兜底。',
+            ? '\n新会话尚未绑定会话 ID：Codex 需在分屏发送第一条消息后才会产生 thread，Qoder CN 启动后即写入 state.json。后台监听已启动，绑定后自动生效（无需手动 bind）。'
+            : '\n新会话尚未绑定会话 ID：Codex 需发送第一条消息后产生 thread，Qoder CN 启动后写入 state.json。稍后执行 cli aw task list 会自动补绑；也可 cli aw bind 兜底。',
         ),
       );
     }

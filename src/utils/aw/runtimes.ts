@@ -1,4 +1,12 @@
 import { sendText } from './iterm';
+import {
+  findQoderSessionByCwd,
+  inspectQoderAgent,
+  qoderFindPid,
+  qoderHasSessionEvidence,
+  qoderInstalled,
+  qoderLaunchCommand,
+} from './qoder';
 import { findRollout, findThreadByCwd, summarizeRollout } from './rollout';
 import { classifyScreen } from './screen';
 import { shellQuote } from './shell';
@@ -173,7 +181,32 @@ const CODEX_ADAPTER: RuntimeAdapter = {
   hasSessionEvidence: (sessionId) => Boolean(findRollout(sessionId)),
 };
 
-const adapters = new Map<string, RuntimeAdapter>([[DEFAULT_RUNTIME, CODEX_ADAPTER]]);
+/** Qoder CN CLI：启动后立即写入 `<sessionId>/state.json`，可按 cwd 自动补绑。 */
+const QODERCN_ADAPTER: RuntimeAdapter = {
+  id: 'qodercn',
+  label: 'Qoder CN CLI',
+  description: 'Qoder CN CLI（qodercn / qoderclicn）',
+  // Qoder 不会把会话 ID 注入子进程环境，仅在用户手动 export 时作为兜底。
+  sessionEnvVar: 'QODER_SESSION_ID',
+  // Qoder 自身有模型请求重试；但最终仍会把失败写入 transcript，watchdog 仍需兜底续跑。
+  selfRetries: false,
+  isAvailable: qoderInstalled,
+  sessionIdFromEnv: (env) => (env.QODER_SESSION_ID ?? '').trim(),
+  launchCommand: qoderLaunchCommand,
+  findPid: qoderFindPid,
+  findSessionByCwd: (cwd, options) =>
+    findQoderSessionByCwd(cwd, { minCreatedAt: options.minCreatedAt }),
+  inspect: (ctx, deps) =>
+    inspectQoderAgent(ctx, { readScreen: deps.readScreen, findSession: deps.findSession }),
+  retryPrompt: (role) => RETRY_PROMPTS[role === 'main' ? 'main' : 'sub'],
+  sendPrompt: (sessionUuid, prompt) => sendText(sessionUuid, prompt),
+  hasSessionEvidence: (sessionId) => qoderHasSessionEvidence(sessionId),
+};
+
+const adapters = new Map<string, RuntimeAdapter>([
+  [DEFAULT_RUNTIME, CODEX_ADAPTER],
+  [QODERCN_ADAPTER.id, QODERCN_ADAPTER],
+]);
 
 export function registerRuntime(adapter: RuntimeAdapter): void {
   adapters.set(adapter.id, adapter);

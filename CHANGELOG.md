@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.2.19] - 2026-12-24
+
+### 功能补全
+
+- **aw runtime · qodercn**: 接入 Qoder CN CLI runtime（`qodercn` / `qoderclicn`）：新会话 `qodercn --permission-mode bypass_permissions`，恢复会话 `qodercn --resume <sessionId> --permission-mode bypass_permissions`（`bypass_permissions` 为全权限模式）；仅在本机可执行（PATH 或 `~/.qoder-cn/entry/qodercn`、`~/.local/bin/qoderclicn`）时出现在 runtime 选择菜单
+- **aw qoder 会话识别**: 按 cwd 从 `~/.qoder-cn/projects/<encoded-cwd>/<sessionId>/state.json`（启动即写入）或 transcript 的 `workspace-directories` 反查会话并自动补绑，支持 `QODERCN_CONFIG_DIR` / `QODER_CONFIG_DIR`；`QODER_SESSION_ID` 仅作手动兜底；版本 AGENTS.md 写入 `qodercn session: <id>`
+- **aw qoder 巡检**: 进程识别（`--resume` / `-r` / `--session-id` 或 TTY，排除 Qoder IDE 与 crashpad）；transcript 解析（`origin.kind === "human"` 才算 prompt、忽略 `tool_result`、`end_turn` 才完成、`tool_use` 视为进行中、synthetic API error 与 `[API Error: ...]` 识别 429）；屏幕识别 `Generating...` / `Thinking...` / `esc to cancel` / 输入框占位符 / `>` 与 `*` 输入框；429 超过 `maxAbortAgeSeconds` 后转为 `aborted_other`
+
+### 文档
+
+- README 补充 Qoder CN runtime 的启动命令、会话落盘结构与 429 判定口径；`task list` / `status` 未绑定文案改为 runtime 通用的「待绑定」；`doctor` 对已登记 runtime 找不到可执行命令给出告警
+
 ## [1.2.18] - 2026-12-24
 
 ### 架构优化

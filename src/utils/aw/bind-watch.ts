@@ -10,8 +10,8 @@ export interface BindWatcherOptions {
 }
 
 /**
- * 后台拉起 bind-watch：Codex 新会话要等用户第一次输入才产生 thread，
- * 由它轮询按 cwd 补绑，绑完即退出。
+ * 后台拉起 bind-watch：新会话的会话 ID 落盘时机因 runtime 而异（Codex 需首次输入，
+ * Qoder CN 启动即写入 state.json），由它轮询按 cwd 补绑，绑完即退出。
  */
 export function spawnBindWatcher(options: BindWatcherOptions = {}): boolean {
   const [command, ...args] = cliProgramArguments(

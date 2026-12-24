@@ -232,7 +232,7 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
       agent.runtime,
       agentState,
       aliveLabel,
-      agent.bound ? agent.threadId : agent.alive === true ? '待首次输入' : '未 bind',
+      agent.bound ? agent.threadId : agent.alive === true ? '待绑定' : '未 bind',
       agent.sessionUuid || '-',
       agent.cwd || '-',
       agent.branch || '-',
@@ -242,7 +242,7 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
   if (agents.some((agent) => !agent.bound && agent.alive === true)) {
     console.log(
       pc.dim(
-        '待首次输入：新会话要等第一次输入才产生会话 ID（Codex 为 thread），发送后会自动绑定（无需手动 bind）。',
+        '待绑定：新会话尚未绑定会话 ID。Codex 需发送第一条消息后才产生 thread；Qoder CN 启动后写入 state.json；自动补绑会接管（无需手动 bind）。',
       ),
     );
   }
