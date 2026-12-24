@@ -47,7 +47,7 @@ export function replacePlaceholders(text: string, values: PlaceholderValues): st
 }
 
 const TASK_WAIT_GUIDANCE =
-  '- 本 workspace 用 `cli aw task wait` 执行真实阻塞等待；若 shell 工具返回仍在运行的会话，继续等待该会话退出，不能把“命令已启动”当成等待完成。';
+  '- 主 Agent 的只读查询优先使用 `cli aw status <project>/<version> --json`、`cli aw task list --json`；本 workspace 用 `cli aw task wait` 执行真实阻塞等待（可加 `--json`，进度走 stderr，stdout 只输出最终结果），若 shell 工具返回仍在运行的会话，继续等待该会话退出，不能把“命令已启动”当成等待完成。';
 
 function injectTaskWaitGuidance(versionDirectory: string): void {
   const file = path.join(versionDirectory, 'AGENTS.md');

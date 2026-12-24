@@ -88,26 +88,27 @@ try { execSync('uv sync', { stdio: 'inherit' }); } catch {}
 | 命令 | 说明 |
 | --- | --- |
 | `project init` | 新建项目：输入项目 ID、短名与描述，从内置模板生成项目骨架 |
-| `project list` | 列出项目及已登记的仓库（ID / 角色 / 路径 / 默认分支） |
+| `project list [--json]` | 列出项目及已登记的仓库（ID / 角色 / 路径 / 默认分支）；`--json` 输出稳定结构 |
 | `project add` | 给项目登记仓库（路径需为 git 仓库，从本地分支选择默认分支，同一仓库不可重复登记） |
 | `task new` | 选项目 → 输入版本号 → 选仓库与基线分支 → 写目标，创建 `aw-version/<version>` worktree 并拉起 iTerm 分屏 |
-| `task list [--all]` | 列出在册 Agent、父子关系、状态与 bind 情况 |
+| `task list [--all] [--json]` | 列出在册 Agent、父子关系、状态与 bind 情况；`--json` 输出稳定结构 |
 | `task open [p/v]` | 在当前 iTerm 窗口新 tab 按 main-top 重新拉起版本分屏（旧单仓库任务自动补齐主 Agent；已 bind 的用 `codex resume`；`--force` 覆盖存活会话检查） |
 | `task add [p/v]` | 给已有版本追加仓库（先建 worktree，再在存活主 Agent 所在 tab 追加分屏） |
 | `task done [p/v]` | 结束任务：预检存活分屏与工作区 → 把 `aw-version/<version>` 以 `--no-ff` 合入基线分支 → 询问是否推送基线（默认是）→ 二次确认（默认否）→ 删除 worktree 与本地任务分支、注销该任务 Agent；失败可修复后重跑续做 |
 | `task clean [p/v]` | 救援命令：只清理版本 worktree（保留本地分支与版本文档；脏目录需二次确认） |
-| `task wait [p/v]` | 供主 Agent 阻塞等待当前版本的子 Agent：全部完成或出现需要处理的状态后返回；429 继续由 watchdog 处理 |
-| `status [p \| p/v]` | 查看项目与版本详情：任务状态（进行中/已完成）、worktree 合并/推送/清理状态、Agent bind 与存活状态 |
+| `task wait [p/v] [--json]` | 供主 Agent 阻塞等待当前版本的子 Agent：全部完成或出现需要处理的状态后返回；429 继续由 watchdog 处理；`--json` 输出最终结果对象 |
+| `status [p \| p/v] [--json]` | 查看项目与版本详情：任务状态（进行中/已完成）、worktree 合并/推送/清理状态、Agent bind 与存活状态；`--json` 输出稳定结构 |
 | `start` / `stop` | 启动 / 停止 429 自动续跑看护（launchd `com.wireless.agent-watchdog`） |
 | `config [path]` | 查看 / 配置 workspace 目录（保存在 `~/.aiclirc` 的 `aw.workspace`） |
-| `doctor` | 体检 workspace 元数据、AGENTS.md、worktree、registry、iTerm/launchd 一致性 |
-| `pane` / `bind` / `bind-watch` / `check` | 内部命令：记录 iTerm session、绑定 Codex thread、后台补绑新会话、看护巡检 |
+| `doctor [--json]` | 体检 workspace 元数据、AGENTS.md、worktree、registry、iTerm/launchd 一致性；`--json` 输出结构化检查结果 |
+| `pane` / `bind` / `bind-watch` / `check [--dry-run] [--json]` | 内部命令：记录 iTerm session、绑定 Codex thread、后台补绑新会话、看护巡检；`check --json` 输出结构化巡检结果 |
 
 - 项目与版本元数据保存在 `<workspace>/.aw/projects/<project>.json`，运行态（registry / state / logs / panes）在 `~/.aw/`。
 - 任务 worktree 固定放在各仓库父目录的 `aw-worktrees/<project>/<version>/<repoId>`，分支固定为 `aw-version/<version>`；所有仓库默认自动 commit + push（写入版本 `AGENTS.md`，cli 不代为执行）。
 - Codex 新会话要等第一次输入才会产生持久化 thread：`task new` / `task open` / `task add` 会后台启动 `bind-watch`，为存活但未绑定的分屏按 cwd 自动补绑，完成后自动退出。等待首次输入期间，`task list` / `status` 显示「待首次输入」，`doctor` 不再将其误报为 bind 失败。
 - 每个任务固定有一个主 Agent，仓库数量只决定子 Agent 数量；版本 `AGENTS.md` 始终保留主 Agent 小节，子 Agent 的 parentId 始终指向主 Agent。版本 `AGENTS.md` 的 `## 项目` 小节由 `task new` / `task open` / `task add` / `bind` 自动维护，记录每个 Agent 的目录、Codex thread 与 iTerm2 session UUID。旧单仓库任务执行 `task open` 时会自动补齐主 Agent，并在新 tab 尽量恢复原子 Agent thread。
 - `task wait` 不进入交互菜单，默认按当前 Codex thread 识别主 Agent，也支持显式传入 `<project>/<version>`；`--timeout` 默认 1800 秒，`0` 表示不超时，`--interval` 默认 5 秒。主 Agent 必须等待该命令真正退出（shell 工具返回后台会话时继续等待该会话），不能只启动命令就结束本轮。子 Agent 429 仍只由 watchdog 自动续跑。
+- 只读命令 `project list` / `task list` / `status` / `doctor` / `check` 支持 `--json`：输出带 `schemaVersion: 1`，时间字段使用 ISO-8601，字段保留原始值（描述不按表格截断）；出错时返回结构化 `error: { code, message }`（`status` 另带 `scope` / `target`，`task wait` 另带 `target`）并将退出码置为 1；未加 `--json` 时保持原有输出（`check` 默认输出本就是 JSON）。`task wait <project>/<version> --json` 的进度与补绑提示写入 stderr，stdout 只在结束时输出一个结果对象（`status` 为 `all_completed` / `attention` / `timeout` / `no_agents` / `error`）；`all_completed` 与 `no_agents` 退出码为 0，其余异常退出码为 1。
 - `task done` 不允许基线分支为 `main` / `master`；必须合并（`git merge --no-ff`），不提供「不合并」选项。多仓库按顺序串行处理，任一仓库合并或推送失败立即停止并保留现场，不回溯已成功收尾的仓库；修复后重跑会跳过已合并/已推送/已清理的步骤。全部成功后写入 `doneAt` / `mergedAt` / `mergeCommit` / `pushedAt` / `cleanedAt`，保留版本目录与 aw 记录，仅删除 worktree、已合并的本地任务分支，并注销该任务的 Agent 登记（不停止全局 429 看护，也不会自动关闭 iTerm 分屏）。`task clean` 仅作为只清 worktree 的救援命令。
 - 429 判定沿用「优先看 rollout 的 task_started/task_complete/turn_aborted 事件 + 屏幕证据」的口径，按退避与日/轮预算自动补发续跑，不检查任务产物。
 

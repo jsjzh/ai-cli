@@ -21,67 +21,76 @@ import taskWait from '../services/aw/task-wait';
 
 export const AW_HELP = `Agent Workspace 任务编排（aw）:
   project init          新建项目（短名 + 描述，从内置模板复制 project 骨架）
-  project list          列出已有项目及其登记仓库
-  project add           给项目登记一个仓库（路径 / 角色 / 默认分支）
-  task new              选项目 → 输入版本号 → 选仓库与基线分支 → 写目标，创建 worktree 并拉起 iTerm tab 分屏
-  task list [--all]     列出在册 Agent 及其父子关系与状态
-  task open [p/v]       重新拉起某个版本的 iTerm tab 分屏（固定 main-top；旧任务补齐主 Agent；--force / --new）
-  task add [p/v]        给已有版本追加仓库（先建 worktree，再在存活主 Agent 所在 tab 追加分屏）
-  task done [p/v]       合并任务到基线、推送基线（可选）并清理 worktree/分支、注销 Agent
-  task clean [p/v]      救援命令：只清理 worktree（保留本地分支与版本文档）
-  task wait [p/v]       阻塞等待子 Agent 结束（供主 Agent 调用；429 交由 watchdog）
-  status [p | p/v]      查看项目与版本详情（worktree、Agent bind 与存活状态）
-  start / stop          启动 / 停止 429 看护服务（launchd）
-  config [path]         查看或配置 workspace 目录（保存在 ~/.aiclirc 的 aw.workspace）
-  doctor                体检 workspace 与 aw 元数据、AGENTS.md、registry 是否一致
+  project list [--json]           列出已有项目及其登记仓库
+  project add                     给项目登记一个仓库（路径 / 角色 / 默认分支）
+  task new                        选项目 → 输入版本号 → 选仓库与基线分支 → 写目标，创建 worktree 并拉起 iTerm tab 分屏
+  task list [--all] [--json]      列出在册 Agent 及其父子关系与状态
+  task open [p/v]                 重新拉起某个版本的 iTerm tab 分屏（固定 main-top；旧任务补齐主 Agent；--force / --new）
+  task add [p/v]                  给已有版本追加仓库（先建 worktree，再在存活主 Agent 所在 tab 追加分屏）
+  task done [p/v]                 合并任务到基线、推送基线（可选）并清理 worktree/分支、注销 Agent
+  task clean [p/v]                救援命令：只清理 worktree（保留本地分支与版本文档）
+  task wait [p/v] [--json]        阻塞等待子 Agent 结束（供主 Agent 调用；429 交由 watchdog）
+  status [p | p/v] [--json]       查看项目与版本详情（worktree、Agent bind 与存活状态）
+  start / stop                    启动 / 停止 429 看护服务（launchd）
+  config [path]                   查看或配置 workspace 目录（保存在 ~/.aiclirc 的 aw.workspace）
+  doctor [--json]                 体检 workspace 与 aw 元数据、AGENTS.md、registry 是否一致
 
 内部命令（由工具/会话自动调用）:
   pane                  记录当前 iTerm2 session UUID 与 tty
   bind                  手动绑定当前 Codex thread 到 agent（新会话通常已自动补绑，作为兜底）
   bind-watch            后台轮询补绑新会话的 Codex thread（task new / open / add 拉起后自动启动）
-  check [--dry-run]     巡检在册 Agent（launchd 定时调用；巡检前会按 cwd 自动补绑）
+  check [--dry-run] [--json]   巡检在册 Agent（launchd 定时调用；巡检前会按 cwd 自动补绑）
+
+只读命令加 --json 输出稳定 JSON（schemaVersion: 1，时间用 ISO-8601），供 Agent 解析；默认人类输出不变:
+  cli aw task list [--all] --json
+  cli aw status [p | p/v] --json
+  cli aw project list --json
+  cli aw doctor --json
+  cli aw check --json
+  cli aw task wait <p/v> --json        # 进度走 stderr，stdout 只输出最终结果对象
 
 示例:
   cli aw project init
   cli aw project add
   cli aw task new
   cli aw task list
+  cli aw task list --json
   cli aw task done im-assistant/1.2.0
   cli aw task clean im-assistant/1.2.0
   cli aw status
-  cli aw status im-assistant/1.2.0
+  cli aw status im-assistant/1.2.0 --json
   cli aw start
-  cli aw doctor
+  cli aw doctor --json
 `;
 
 const PROJECT_HELP = `aw project 子命令:
-  init    新建项目（内置模板：AGENTS.md README.md common/ _template/ versions/）
-  list    列出项目及登记的仓库
-  add     给项目登记仓库
+  init          新建项目（内置模板：AGENTS.md README.md common/ _template/ versions/）
+  list [--json] 列出项目及登记的仓库（--json 输出稳定 JSON，供 Agent 解析）
+  add           给项目登记仓库
 
 示例:
   cli aw project init
   cli aw project add
-  cli aw project list
+  cli aw project list --json
 `;
 
 const TASK_HELP = `aw task 子命令:
-  new            新建版本：选项目 → 版本号 → 仓库与基线分支 → 目标；创建 worktree 并拉起分屏
-  list [--all]   列出在册 Agent、父子关系与状态
-  open [p/v]     重新拉起版本分屏（固定 main-top；旧任务自动补齐主 Agent；已 bind 的 thread 用 codex resume）
-  add [p/v]      给已有版本追加仓库（先建 worktree，再并入分屏）
-  done [p/v]     合并任务到基线、推送基线（可选）并清理 worktree/分支、注销 Agent
-  clean [p/v]    救援命令：只清理 worktree（保留本地分支与版本文档）
-  wait [p/v]     阻塞等待子 Agent 结束（主 Agent 调用；--timeout 秒 --interval 秒）
+  new                     新建版本：选项目 → 版本号 → 仓库与基线分支 → 目标；创建 worktree 并拉起分屏
+  list [--all] [--json]   列出在册 Agent、父子关系与状态（--json 输出稳定 JSON）
+  open [p/v]              重新拉起版本分屏（固定 main-top；旧任务自动补齐主 Agent；已 bind 的 thread 用 codex resume）
+  add [p/v]               给已有版本追加仓库（先建 worktree，再并入分屏）
+  done [p/v]              合并任务到基线、推送基线（可选）并清理 worktree/分支、注销 Agent
+  clean [p/v]             救援命令：只清理 worktree（保留本地分支与版本文档）
+  wait [p/v] [--json]     阻塞等待子 Agent 结束（主 Agent 调用；--timeout 秒 --interval 秒）
 
 示例:
   cli aw task new
-  cli aw task list
+  cli aw task list --json
   cli aw task open im-assistant/1.2.0 --force
   cli aw task add im-assistant/1.2.0
   cli aw task done im-assistant/1.2.0
   cli aw task clean im-assistant/1.2.0
-  cli aw task wait im-assistant/1.2.0 --timeout 1800
+  cli aw task wait im-assistant/1.2.0 --timeout 1800 --json
 `;
 
 async function projectController(args: string[]): Promise<void> {
@@ -110,7 +119,7 @@ async function projectController(args: string[]): Promise<void> {
       await projectInit();
       return;
     case 'list':
-      await projectList();
+      await projectList(rest);
       return;
     case 'add':
       await projectAdd();
@@ -220,7 +229,7 @@ export default async function awController(args: string[] = []): Promise<void> {
       await status(rest);
       return;
     case 'doctor':
-      await doctor();
+      await doctor(rest);
       return;
     case 'pane':
       await pane(rest);

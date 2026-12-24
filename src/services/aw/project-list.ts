@@ -1,12 +1,23 @@
 import Table from 'cli-table3';
 import pc from 'picocolors';
+import { AW_JSON_SCHEMA_VERSION, emitJson, projectJson } from '../../utils/aw/json';
 import { listProjectRecords } from '../../utils/aw/store';
 import { REPO_ROLE_LABELS } from '../../utils/aw/types';
-import { requireWorkspace } from '../../utils/aw/workspace';
+import { parseArgs, requireWorkspace } from '../../utils/aw/workspace';
 
-export default async function projectList(): Promise<void> {
+export default async function projectList(args: string[] = []): Promise<void> {
+  const { flags } = parseArgs(args);
+  const json = Boolean(flags.json);
   const workspace = await requireWorkspace();
   const projects = listProjectRecords(workspace);
+  if (json) {
+    emitJson({
+      schemaVersion: AW_JSON_SCHEMA_VERSION,
+      workspace,
+      projects: projects.map((project) => projectJson(workspace, project)),
+    });
+    return;
+  }
   if (projects.length === 0) {
     console.log(pc.yellow('还没有项目。先执行 cli aw project init 创建。'));
     return;

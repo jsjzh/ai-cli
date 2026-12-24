@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.2.15] - 2026-12-24
+
+### 功能补全
+
+- **aw --json**: 只读命令 `project list` / `task list` / `status` / `doctor` / `check` 支持 `--json`：输出统一 `schemaVersion: 1`，时间使用 ISO-8601，保留原始描述与状态字段；出错时返回结构化 `error: { code, message }`（`status` 另带 `scope` / `target`，`task wait` 另带 `target`），退出码为 1；未加 `--json` 时保持原有输出（`check` 默认仍为 JSON）。`task wait <project>/<version> --json` 的进度与补绑提示走 stderr，stdout 只输出最终结果对象（`all_completed` / `attention` / `timeout` / `no_agents` / `error`）
+- **aw docs**: README、帮助文本与版本模板补充 `--json` 与 `task wait` 用法；iTerm2 会话协作补充必须遍历 `windows → tabs → sessions` 比较 UUID（禁用 `first session whose ...`，会报 -1728）以及 `write text ... newline yes` 的发送要求
+
+### BUG 修复
+
+- **aw watchdog**: 存活但尚未产生 Codex thread 的新会话在巡检时返回 `awaiting_input`，不再误报 `rollout_missing` 并触发异常通知
+
 ## [1.2.14] - 2026-12-24
 
 ### BUG 修复

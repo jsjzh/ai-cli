@@ -11,6 +11,7 @@ import {
   syncProjectSections,
 } from '../src/utils/aw/agents';
 import { buildDoctorReport } from '../src/utils/aw/doctor';
+import { AW_JSON_SCHEMA_VERSION } from '../src/utils/aw/json';
 import { createSplitScript, createTabScript, paneLayoutBody } from '../src/utils/aw/iterm';
 import { buildPlist } from '../src/utils/aw/launchd';
 import { pendingBindAgents, reconcileBindings } from '../src/utils/aw/bind-auto';
@@ -46,7 +47,7 @@ import {
   ProjectRecord,
   RepoRecord,
 } from '../src/utils/aw/types';
-import { decide } from '../src/utils/aw/watchdog';
+import { decide, inspectAgent } from '../src/utils/aw/watchdog';
 import {
   decideWait,
   findCurrentMainAgent,
@@ -54,7 +55,7 @@ import {
   parseSecondsFlag,
   selectWaitAgents,
 } from '../src/utils/aw/wait';
-import { isValidVersion } from '../src/utils/aw/workspace';
+import { isValidVersion, parseArgs } from '../src/utils/aw/workspace';
 import {
   baselineBranchPickerChoices,
   branchPickerChoices,
@@ -74,6 +75,8 @@ import {
   worktreeRootForRepo,
 } from '../src/utils/aw/worktree';
 import {
+  agentStatusState,
+  buildStatusJson,
   collectTaskAgentRows,
   collectTaskWorktreeRows,
   summarizeTaskWorktrees,
@@ -180,6 +183,21 @@ describe('aw helpers', () => {
     expect(isValidVersion('1.2')).toBe(false);
     expect(isValidVersion('v1.2.1')).toBe(false);
     expect(isValidVersion('')).toBe(false);
+  });
+
+  it('keeps boolean flags from swallowing positional targets', () => {
+    expect(parseArgs(['--json', 'demo/1.0.0'])).toEqual({
+      positional: ['demo/1.0.0'],
+      flags: { json: true },
+    });
+    expect(parseArgs(['demo/1.0.0', '--json', '--timeout', '60'])).toEqual({
+      positional: ['demo/1.0.0'],
+      flags: { json: true, timeout: '60' },
+    });
+    expect(parseArgs(['--timeout=60', 'demo/1.0.0', '--force'])).toEqual({
+      positional: ['demo/1.0.0'],
+      flags: { timeout: '60', force: true },
+    });
   });
 
   it('computes agent ids', () => {
@@ -1137,6 +1155,74 @@ describe('aw status helpers', () => {
     expect(launch.map((section) => section.repoId || section.role)).toEqual(['main', 'api']);
   });
 
+  it('normalizes agent state and builds stable status JSON', () => {
+    expect(agentStatusState({ alive: true, bound: false }, 'rollout_missing')).toBe(
+      'awaiting_input',
+    );
+    expect(agentStatusState({ alive: false, bound: true }, 'completed')).toBe('session_gone');
+    expect(agentStatusState({ alive: true, bound: true }, 'running')).toBe('running');
+    expect(agentStatusState({ alive: true, bound: true }, undefined)).toBe('unknown');
+
+    const project: ProjectRecord = {
+      schemaVersion: 2,
+      id: 'demo',
+      displayName: 'Demo',
+      description: '完整项目描述',
+      createdAt: '2026-12-24T00:00:00.000Z',
+      repos: [],
+      tasks: [
+        {
+          version: '1.0.0',
+          description: '版本目标',
+          repos: [],
+          createdAt: '2026-12-24T01:00:00.000Z',
+        },
+      ],
+    };
+    const agent: AgentRecord = {
+      agentId: 'demo-1.0.0-api',
+      project: 'demo',
+      version: '1.0.0',
+      repoId: 'api',
+      role: 'backend',
+      cwd: '/w/api',
+      parentId: 'demo-1.0.0-main',
+      sessionUuid: 'u1',
+      tty: '/dev/ttys001',
+      threadId: 't1',
+      branch: 'aw-version/1.0.0',
+      registeredAt: 1700000000,
+      updatedAt: 1700000001,
+    };
+    const json = buildStatusJson({
+      workspace: '/ws',
+      scope: 'task',
+      target: 'demo/1.0.0',
+      autoBound: ['demo-1.0.0-api'],
+      projects: [project],
+      agents: [agent],
+      state: {
+        version: 1,
+        agents: { 'demo-1.0.0-api': { lastState: 'running', lastCheckAt: 1700000002 } },
+      },
+      live: new Set(['u1']),
+    });
+    expect(json.schemaVersion).toBe(AW_JSON_SCHEMA_VERSION);
+    expect(json.scope).toBe('task');
+    expect(json.autoBound).toEqual(['demo-1.0.0-api']);
+    expect(json.projects[0].description).toBe('完整项目描述');
+    const task = json.projects[0].tasks[0];
+    expect(task.status).toBe('in_progress');
+    expect(task.agents[0]).toMatchObject({
+      agentId: 'demo-1.0.0-api',
+      parentId: 'demo-1.0.0-main',
+      bound: true,
+      alive: true,
+      state: 'running',
+      lastCheckAt: '2023-11-14T22:13:22.000Z',
+    });
+  });
+
   it('collects agent rows with bind and liveness', () => {
     const project: ProjectRecord = {
       schemaVersion: 2,
@@ -1401,6 +1487,28 @@ describe('aw screen and watchdog decisions', () => {
     registeredAt: 0,
     updatedAt: 0,
   };
+
+  it('reports a live unbound session as awaiting_input instead of rollout_missing', () => {
+    const sessions = [{ uuid: 'u', tty: '/dev/ttys001' }];
+    const psRows = [{ pid: '1', tty: 'ttys001', command: 'codex' }];
+    const deps = {
+      readScreen: () => 'Ask Codex to do anything',
+      findRollout: () => null,
+    };
+
+    const unbound = inspectAgent(
+      { ...baseAgent, threadId: '' },
+      DEFAULT_WATCHDOG_CONFIG,
+      sessions,
+      psRows,
+      100,
+      deps,
+    );
+    expect(unbound.state).toBe('awaiting_input');
+
+    const bound = inspectAgent(baseAgent, DEFAULT_WATCHDOG_CONFIG, sessions, psRows, 100, deps);
+    expect(bound.state).toBe('rollout_missing');
+  });
 
   it('skips during cooldown and retries after it', () => {
     const st = {};

@@ -1,4 +1,5 @@
-import { AgentRecord, ProjectRecord, RepoRole, TaskRecord } from './types';
+import { AW_JSON_SCHEMA_VERSION, isoFromSeconds, projectJson, taskSummaryJson } from './json';
+import { AgentRecord, ProjectRecord, RepoRole, StateData, TaskRecord } from './types';
 import { getWorktreeState, WorktreeState } from './worktree';
 
 export interface TaskWorktreeRow {
@@ -28,8 +29,10 @@ export interface TaskAgentRow {
   agentId: string;
   role: AgentRecord['role'];
   repoId: string;
+  parentId: string | null;
   threadId: string;
   sessionUuid: string;
+  tty: string;
   bound: boolean;
   alive: boolean | null;
   cwd: string;
@@ -127,11 +130,100 @@ export function collectTaskAgentRows(
       agentId: agent.agentId,
       role: agent.role,
       repoId: agent.repoId,
+      parentId: agent.parentId ?? null,
       threadId: agent.threadId,
       sessionUuid: agent.sessionUuid,
+      tty: agent.tty,
       bound: Boolean(agent.threadId),
       alive: !agent.sessionUuid ? false : liveUuids ? liveUuids.has(agent.sessionUuid) : null,
       cwd: agent.cwd,
       branch: agent.branch,
     }));
+}
+
+/** Agent 对外的稳定状态枚举：优先反映存活/补绑，其次才是 watchdog 的 lastState。 */
+export function agentStatusState(
+  agent: Pick<TaskAgentRow, 'alive' | 'bound'>,
+  lastState?: string,
+): string {
+  if (agent.alive === false) return 'session_gone';
+  if (!agent.bound) return 'awaiting_input';
+  return lastState || 'unknown';
+}
+
+export function worktreeJson(row: TaskWorktreeRow) {
+  return {
+    repoId: row.repoId,
+    role: row.role || null,
+    baselineBranch: row.baselineBranch || null,
+    branch: row.branch || null,
+    worktreePath: row.worktreePath || null,
+    legacy: row.legacy,
+    cleaned: row.cleaned,
+    mergedAt: row.mergedAt || null,
+    mergeCommit: row.mergeCommit || null,
+    pushedAt: row.pushedAt || null,
+    exists: row.state.exists,
+    isGit: row.state.isGit,
+    currentBranch: row.state.branch || null,
+    dirty: row.state.dirty,
+    changedFiles: [...row.state.changedFiles],
+  };
+}
+
+export function agentJson(row: TaskAgentRow, state: StateData) {
+  const st = state.agents[row.agentId] ?? {};
+  return {
+    agentId: row.agentId,
+    role: row.role,
+    repoId: row.repoId || null,
+    parentId: row.parentId,
+    cwd: row.cwd || null,
+    branch: row.branch || null,
+    threadId: row.threadId || null,
+    sessionUuid: row.sessionUuid || null,
+    tty: row.tty || null,
+    bound: row.bound,
+    alive: row.alive,
+    state: agentStatusState(row, st.lastState),
+    lastCheckAt: isoFromSeconds(st.lastCheckAt),
+  };
+}
+
+export interface StatusJsonInput {
+  workspace: string;
+  scope: 'overview' | 'project' | 'task';
+  target: string | null;
+  autoBound: string[];
+  projects: ProjectRecord[];
+  agents: AgentRecord[];
+  state: StateData;
+  live: Set<string> | null;
+}
+
+/** `cli aw status --json` 的统一输出：三种视图都带 projects，scope 标明请求范围。 */
+export function buildStatusJson(input: StatusJsonInput) {
+  return {
+    schemaVersion: AW_JSON_SCHEMA_VERSION,
+    scope: input.scope,
+    target: input.target,
+    workspace: input.workspace,
+    autoBound: input.autoBound,
+    projects: input.projects.map((project) => {
+      const base = projectJson(input.workspace, project);
+      return {
+        ...base,
+        tasks: project.tasks.map((task) => {
+          const worktrees = collectTaskWorktreeRows(project, task);
+          const agents = collectTaskAgentRows(project, task, input.agents, input.live);
+          return {
+            ...taskSummaryJson(task),
+            worktreeSummary: summarizeTaskWorktrees(worktrees),
+            worktrees: worktrees.map(worktreeJson),
+            agents: agents.map((agent) => agentJson(agent, input.state)),
+          };
+        }),
+      };
+    }),
+  };
 }

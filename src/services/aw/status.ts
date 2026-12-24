@@ -3,7 +3,9 @@ import pc from 'picocolors';
 import { reconcileBindings } from '../../utils/aw/bind-auto';
 import { liveSessionUuids } from '../../utils/aw/iterm';
 import { projectDir, projectRecordPath, versionDir } from '../../utils/aw/paths';
+import { AW_JSON_SCHEMA_VERSION, emitJson } from '../../utils/aw/json';
 import {
+  buildStatusJson,
   collectTaskAgentRows,
   collectTaskWorktreeRows,
   summarizeTaskWorktrees,
@@ -241,41 +243,81 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
 
 export default async function status(args: string[] = []): Promise<void> {
   const workspace = await requireWorkspace();
-  const { positional } = parseArgs(args);
-  const bound = reconcileBindings({ workspace, liveSessions: liveSessionUuids() });
-  if (bound.length > 0) {
-    console.log(
-      pc.dim(`已自动补绑 ${bound.length} 个会话：${bound.map((item) => item.agentId).join(', ')}`),
-    );
+  const { positional, flags } = parseArgs(args);
+  const json = Boolean(flags.json);
+  const live = liveSessionUuids();
+  const bound = reconcileBindings({ workspace, liveSessions: live });
+  const autoBound = bound.map((item) => item.agentId);
+  if (bound.length > 0 && !json) {
+    console.log(pc.dim(`已自动补绑 ${bound.length} 个会话：${autoBound.join(', ')}`));
   }
   const raw = positional[0];
+
+  const fail = (code: string, message: string): void => {
+    if (json) {
+      emitJson({
+        schemaVersion: AW_JSON_SCHEMA_VERSION,
+        scope: 'error',
+        target: raw ?? null,
+        error: { code, message },
+      });
+    } else {
+      console.log(pc.red(`✖ ${message}`));
+    }
+    process.exitCode = 1;
+  };
+
+  const emit = (scope: 'overview' | 'project' | 'task', projects: ProjectRecord[]): void => {
+    emitJson(
+      buildStatusJson({
+        workspace,
+        scope,
+        target: raw ?? null,
+        autoBound,
+        projects,
+        agents: Object.values(loadRegistry().agents),
+        state: loadState(),
+        live,
+      }),
+    );
+  };
+
   if (!raw) {
+    if (json) {
+      emit('overview', listProjectRecords(workspace));
+      return;
+    }
     renderOverview(workspace);
     return;
   }
 
   const parts = raw.split('/');
   if (parts.length > 2 || !parts[0]) {
-    console.log(pc.red('✖ 目标格式应为 <project> 或 <project>/<version>'));
-    process.exitCode = 1;
+    fail('invalid_target', '目标格式应为 <project> 或 <project>/<version>');
     return;
   }
   const projectId = parts[0];
   const version = parts[1];
   const project = loadProjectRecord(workspace, projectId);
   if (!project) {
-    console.log(pc.red(`✖ 找不到项目记录：${projectId}`));
-    process.exitCode = 1;
+    fail('project_not_found', `找不到项目记录：${projectId}`);
     return;
   }
   if (!version) {
+    if (json) {
+      emit('project', [project]);
+      return;
+    }
     renderProject(workspace, project);
     return;
   }
   const task = project.tasks.find((item) => item.version === version);
   if (!task) {
-    console.log(pc.red(`✖ 找不到版本记录：${projectId}/${version}`));
-    process.exitCode = 1;
+    fail('version_not_found', `找不到版本记录：${projectId}/${version}`);
+    return;
+  }
+  if (json) {
+    emit('task', [{ ...project, tasks: [task] }]);
     return;
   }
   renderTask(workspace, project, task);

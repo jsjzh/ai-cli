@@ -3,6 +3,7 @@ import pc from 'picocolors';
 import { AGENT_ROLE_LABELS } from '../../utils/aw/types';
 import { reconcileBindings } from '../../utils/aw/bind-auto';
 import { liveSessionUuids } from '../../utils/aw/iterm';
+import { AW_JSON_SCHEMA_VERSION, emitJson, isoFromSeconds } from '../../utils/aw/json';
 import { getConfiguredWorkspace } from '../../utils/aw/paths';
 import { loadRegistry, loadState } from '../../utils/aw/store';
 import { parseArgs } from '../../utils/aw/workspace';
@@ -15,10 +16,11 @@ function formatTime(seconds?: number): string {
 
 export default async function taskList(args: string[] = []): Promise<void> {
   const { flags } = parseArgs(args);
+  const json = Boolean(flags.json);
   const includeGone = Boolean(flags.all);
   const live = liveSessionUuids();
   const bound = reconcileBindings({ workspace: getConfiguredWorkspace(), liveSessions: live });
-  if (bound.length > 0) {
+  if (bound.length > 0 && !json) {
     console.log(
       pc.dim(`已自动补绑 ${bound.length} 个会话：${bound.map((item) => item.agentId).join(', ')}`),
     );
@@ -43,13 +45,46 @@ export default async function taskList(args: string[] = []): Promise<void> {
         state: agentState,
         alive,
         pending,
-        retry: `${st.retryCountTurn ?? 0}/${st.dailyCount ?? 0}`,
-        lastCheck: formatTime(st.lastCheckAt),
+        retryCountTurn: st.retryCountTurn ?? 0,
+        dailyCount: st.dailyCount ?? 0,
+        lastCheckAt: st.lastCheckAt,
       };
     });
 
   const gone = rows.filter((r) => !r.alive);
   const visible = includeGone ? rows : rows.filter((r) => r.alive);
+  if (json) {
+    emitJson({
+      schemaVersion: AW_JSON_SCHEMA_VERSION,
+      all: includeGone,
+      autoBound: bound.map((item) => item.agentId),
+      hiddenGoneCount: includeGone ? 0 : gone.length,
+      agents: visible.map((row) => ({
+        agentId: row.agentId,
+        project: row.project,
+        version: row.version,
+        repoId: row.repoId || null,
+        role: row.role,
+        cwd: row.cwd || null,
+        parentId: row.parentId ?? null,
+        threadId: row.threadId || null,
+        sessionUuid: row.sessionUuid || null,
+        tty: row.tty || null,
+        branch: row.branch || null,
+        bound: Boolean(row.threadId),
+        pending: row.pending,
+        alive: row.alive,
+        state: row.state,
+        retryCountTurn: row.retryCountTurn,
+        dailyCount: row.dailyCount,
+        lastCheckAt: isoFromSeconds(row.lastCheckAt),
+        registeredAt: isoFromSeconds(row.registeredAt),
+        updatedAt: isoFromSeconds(row.updatedAt),
+      })),
+    });
+    return;
+  }
+
   if (visible.length === 0) {
     console.log(pc.yellow('注册表中没有仍然存活的 Agent 会话。先执行 cli aw task new。'));
     if (gone.length > 0) {
@@ -69,8 +104,8 @@ export default async function taskList(args: string[] = []): Promise<void> {
       row.agentId,
       AGENT_ROLE_LABELS[row.role] ?? row.role,
       row.state,
-      row.retry,
-      row.lastCheck,
+      `${row.retryCountTurn}/${row.dailyCount}`,
+      formatTime(row.lastCheckAt),
       row.parentId ?? '-',
       row.sessionUuid || '-',
       row.threadId || (row.pending ? '待首次输入' : '未 bind'),

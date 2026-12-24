@@ -99,6 +99,8 @@ export function inspectAgent(
   else if (matches.length === 0) state = 'session_missing';
   else if (matches.length > 1) state = 'uuid_ambiguous';
   else if (screen === null) state = 'screen_unreadable';
+  // 新会话要等第一次输入才产生 Codex thread：未绑定时不是异常，不能报 rollout_missing。
+  else if (!agent.threadId) state = 'awaiting_input';
   else if (!rollout.found) state = 'rollout_missing';
   else if (screenInfo.running) state = 'running';
   else if (screenInfo.inputPending) state = 'input_pending';

@@ -9,6 +9,8 @@ export interface ParsedArgs {
   flags: Record<string, string | boolean>;
 }
 
+const BOOLEAN_FLAGS = new Set(['json', 'all', 'force', 'new', 'dry-run']);
+
 export function parseArgs(args: string[]): ParsedArgs {
   const positional: string[] = [];
   const flags: Record<string, string | boolean> = {};
@@ -18,10 +20,16 @@ export function parseArgs(args: string[]): ParsedArgs {
       const eq = arg.indexOf('=');
       if (eq > 0) {
         flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+        continue;
+      }
+      const name = arg.slice(2);
+      // 布尔开关不吞下一个位置参数：`status --json im-assistant/1.2.0` 仍能识别 target。
+      if (BOOLEAN_FLAGS.has(name)) {
+        flags[name] = true;
       } else if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
-        flags[arg.slice(2)] = args[++i];
+        flags[name] = args[++i];
       } else {
-        flags[arg.slice(2)] = true;
+        flags[name] = true;
       }
     } else {
       positional.push(arg);
