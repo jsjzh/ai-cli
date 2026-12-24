@@ -28,6 +28,7 @@ import {
   createWorktreesAtomically,
   getCurrentBranch,
   listLocalBranches,
+  pushBranch,
   rollbackWorktrees,
   validateWorktreePlan,
 } from '../../utils/aw/worktree';
@@ -203,11 +204,22 @@ export default async function taskNew(): Promise<void> {
     );
     console.log(pc.dim(`    ${plan.worktreePath}`));
   }
+  const { pushNewBranches } = await inquirer.prompt([
+    {
+      type: 'confirm',
+      name: 'pushNewBranches',
+      message: '是否把新分支推送到远端？',
+      default: true,
+    },
+  ]);
+
   const { confirmed } = await inquirer.prompt([
     {
       type: 'confirm',
       name: 'confirmed',
-      message: '确认创建 worktree 并初始化版本？',
+      message: pushNewBranches
+        ? '确认创建 worktree、推送新分支并初始化版本？'
+        : '确认创建 worktree 并初始化版本（不推送新分支）？',
       default: true,
     },
   ]);
@@ -252,6 +264,20 @@ export default async function taskNew(): Promise<void> {
   console.log(pc.cyan(`▶ 版本目录已就绪：${dir}`));
   for (const plan of repoPlans) {
     console.log(pc.dim(`  - ${plan.repoId}  ${plan.worktreePath}`));
+  }
+
+  if (pushNewBranches) {
+    for (const plan of repoPlans) {
+      const repo = repoById.get(plan.repoId)!;
+      try {
+        const pushed = pushBranch(repo.path, plan.branch);
+        console.log(pc.green(`✔ 已推送新分支 ${pushed.branch} → ${pushed.remote}`));
+      } catch (error) {
+        console.log(
+          pc.yellow(`⚠ 推送新分支失败（${plan.repoId}）：${getErrorMessage(error)}（可稍后手动 git push）`),
+        );
+      }
+    }
   }
 
   const sections = sectionsForRepoIds(project, selectedRepoIds, dir, repoPlans, runtimes);

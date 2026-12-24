@@ -91,6 +91,7 @@ import {
   listRegisteredWorktrees,
   mergeBranchNoFf,
   orderedBranches,
+  pushBranch,
   removeWorktreeKeepingBranch,
   rollbackWorktrees,
   taskBranchName,
@@ -672,6 +673,43 @@ describe('aw worktree creation and cleanup', () => {
     removeWorktreeKeepingBranch(web, webPlan);
     expect(fs.existsSync(path.dirname(apiPlan.worktreePath))).toBe(false);
     expect(fs.existsSync(path.dirname(path.dirname(apiPlan.worktreePath)))).toBe(false);
+  });
+
+  it('pushes a new task branch to the remote and sets its upstream', () => {
+    const repoDir = makeGitRepo('aw-push-branch-');
+    const repo = makeRepo('api', repoDir);
+    const plan = buildRepoPlan(repo, 'demo', '1.2.0', 'main');
+    createWorktreesAtomically(new Map([['api', repo]]), [plan]);
+    const bare = addBareRemote(repoDir);
+
+    const first = pushBranch(repoDir, plan.branch);
+    expect(first).toEqual({ remote: 'origin', branch: plan.branch });
+    expect(gitTip(bare, `refs/heads/${plan.branch}`)).toBe(gitTip(repoDir, plan.branch));
+    const remoteConfig = execFileSync(
+      'git',
+      ['-C', repoDir, 'config', '--get', `branch.${plan.branch}.remote`],
+      { encoding: 'utf8' },
+    ).trim();
+    const mergeConfig = execFileSync(
+      'git',
+      ['-C', repoDir, 'config', '--get', `branch.${plan.branch}.merge`],
+      { encoding: 'utf8' },
+    ).trim();
+    expect(remoteConfig).toBe('origin');
+    expect(mergeConfig).toBe(`refs/heads/${plan.branch}`);
+
+    // 重复推送幂等
+    expect(pushBranch(repoDir, plan.branch).remote).toBe('origin');
+    expect(gitTip(bare, `refs/heads/${plan.branch}`)).toBe(gitTip(repoDir, plan.branch));
+  });
+
+  it('reports a clear error when pushing a branch without a remote', () => {
+    const repoDir = makeGitRepo('aw-push-no-remote-');
+    const repo = makeRepo('api', repoDir);
+    const plan = buildRepoPlan(repo, 'demo', '1.2.0', 'main');
+    createWorktreesAtomically(new Map([['api', repo]]), [plan]);
+
+    expect(() => pushBranch(repoDir, plan.branch)).toThrow('未配置 remote');
   });
 
   it('refuses paths outside the aw-worktrees root and unregistered directories', () => {

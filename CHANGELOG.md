@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.21] - 2026-12-24
+
+### 功能补全
+
+- **aw task new 推送新分支**: 创建 worktree 前新增确认「是否把新分支推送到远端？」（默认是），确认后对每个仓库执行 `git push --set-upstream <remote> refs/heads/<branch>:refs/heads/<branch>`，使任务分支有 upstream；推送在 worktree / 版本文档 / 项目记录写入成功后、拉起分屏前执行，单个仓库推送失败仅告警不阻断任务创建；`pushBranch` 失败文案改为通用的「推送分支 … 失败」
+
 ## [1.2.20] - 2026-12-24
 
 ### 功能补全

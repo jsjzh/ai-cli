@@ -23,7 +23,7 @@ export const AW_HELP = `Agent Workspace 任务编排（aw）:
   project init          新建项目（短名 + 描述，从内置模板复制 project 骨架）
   project list [--json]           列出已有项目及其登记仓库
   project add                     给项目登记一个仓库（路径 / 角色 / 默认分支）
-  task new                        选项目 → 输入版本号 → 选仓库与基线分支 → 写目标 → 选主/子 Agent runtime（可逐仓库覆盖），创建 worktree 并拉起 iTerm tab 分屏
+  task new                        选项目 → 输入版本号 → 选仓库与基线分支 → 写目标 → 选主/子 Agent runtime（可逐仓库覆盖）→ 选择是否推送新分支（默认是），创建 worktree 并拉起 iTerm tab 分屏
   task list [--all] [--json]      列出在册 Agent 及其父子关系与状态
   task open [p/v]                 重新拉起某个版本的 iTerm tab 分屏（固定 main-top；旧任务补齐主 Agent；--force / --new）
   task add [p/v]                  给已有版本追加仓库（先建 worktree，再在存活主 Agent 所在 tab 追加分屏）
@@ -75,7 +75,7 @@ const PROJECT_HELP = `aw project 子命令:
 `;
 
 const TASK_HELP = `aw task 子命令:
-  new                     新建版本：选项目 → 版本号 → 仓库与基线分支 → 目标 → 主/子 Agent runtime（可逐仓库覆盖）；创建 worktree 并拉起分屏
+  new                     新建版本：选项目 → 版本号 → 仓库与基线分支 → 目标 → 主/子 Agent runtime（可逐仓库覆盖）→ 是否推送新分支（默认是）；创建 worktree 并拉起分屏
   list [--all] [--json]   列出在册 Agent、父子关系与状态（--json 输出稳定 JSON）
   open [p/v]              重新拉起版本分屏（固定 main-top；旧任务自动补齐主 Agent；已 bind 的按保存的 runtime 恢复会话）
   add [p/v]               给已有版本追加仓库（先建 worktree，再并入分屏）

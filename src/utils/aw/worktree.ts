@@ -310,10 +310,10 @@ export function pushBranch(repoPath: string, branch: string): BranchPushResult {
   const remote = resolvePushRemote(repoPath, branch);
   const result = git(
     repoPath,
-    ['push', remote, `refs/heads/${branch}:refs/heads/${branch}`],
+    ['push', '--set-upstream', remote, `refs/heads/${branch}:refs/heads/${branch}`],
     120_000,
   );
-  if (result.status !== 0) throw gitFailure(`推送基线分支 ${branch} 失败`, result);
+  if (result.status !== 0) throw gitFailure(`推送分支 ${branch} 失败`, result);
   return { remote, branch };
 }
 
