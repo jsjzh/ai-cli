@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.2.20] - 2026-12-24
+
+### 功能补全
+
+- **aw task new 自动下发**: 拉起主 Agent 分屏后轮询 runtime 屏幕（Codex / Qoder CN 各自识别），等 TUI 进入空闲输入状态（最多 25 秒）后自动把版本目标作为第一条消息发给主 Agent：说明版本目标、要求先读当前目录 AGENTS.md / README.md、用 `cli aw task list --json` 查看会话、派发子 Agent 后用 `cli aw task wait <project>/<version> --json` 阻塞等待；超时未就绪则提示手动输入，不再出现「启动成功但对话是空的」
+
+### BUG 修复
+
+- **aw worktree**: 删除 worktree 后清理 `aw-worktrees/<project>/<version>` 残留空目录（只清 `aw-worktrees` 内的空目录，保留根目录）
+- **aw 模板 / 文档**: iTerm2 文本发送规范与模板改为 Codex / Qoder CN 通用表述，不再写死 Codex；内置项目模板补齐 `--json` 优先、`task wait` 阻塞等待、自动绑定与 workspace 收尾提交说明
+
 ## [1.2.19] - 2026-12-24
 
 ### 功能补全

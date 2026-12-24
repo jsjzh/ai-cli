@@ -51,7 +51,12 @@ import {
   writeJsonFile,
 } from '../src/utils/aw/store';
 import { applyTaskDone, preflightTaskDone } from '../src/utils/aw/task-done';
-import { buildTaskPlans, filterLaunchSections, sectionsForRepoIds } from '../src/utils/aw/task';
+import {
+  buildKickoffPrompt,
+  buildTaskPlans,
+  filterLaunchSections,
+  sectionsForRepoIds,
+} from '../src/utils/aw/task';
 import {
   bootstrapVersionDir,
   projectTemplateRoot,
@@ -307,6 +312,18 @@ describe('aw helpers', () => {
     expect(synced).not.toContain('本地端口');
     expect(synced).not.toContain('后台启动服务');
     expect(synced).toContain('4. 改完代码自动 commit push：是');
+  });
+
+  it('builds a single-line kickoff prompt for the main agent', () => {
+    const prompt = buildKickoffPrompt('demo', '1.2.0', '  补齐客户画像  ');
+    expect(prompt).toContain('demo/1.2.0');
+    expect(prompt).toContain('版本目标：补齐客户画像。');
+    expect(prompt).toContain('cli aw task list --json');
+    expect(prompt).toContain('cli aw task wait demo/1.2.0 --json');
+    expect(prompt).not.toContain('\n');
+    expect(buildKickoffPrompt('demo', '1.2.0', '   ')).toContain(
+      '版本目标：见版本目录 README / 需求文档。',
+    );
   });
 
   it('shell quotes values safely', () => {
@@ -615,12 +632,46 @@ describe('aw worktree creation and cleanup', () => {
 
     removeWorktreeKeepingBranch(repo, plan, true);
     expect(fs.existsSync(plan.worktreePath)).toBe(false);
-    expect(fs.existsSync(plan.worktreePath)).toBe(false);
     expect(listRegisteredWorktrees(repoDir).some((entry) => entry.branch === plan.branch)).toBe(
       false,
     );
     expect(localBranches(repoDir)).toContain(plan.branch);
     expect(getWorktreeState(plan.worktreePath).exists).toBe(false);
+    // 只剩空目录的 <project>/<version> 一并清掉；aw-worktrees 根目录保留
+    expect(fs.existsSync(path.dirname(plan.worktreePath))).toBe(false);
+    expect(fs.existsSync(path.dirname(path.dirname(plan.worktreePath)))).toBe(false);
+    expect(fs.existsSync(worktreeRootForRepo(repoDir))).toBe(true);
+  });
+
+  it('keeps the version directory while another repo worktree is still inside', () => {
+    const parent = makeTempDir('aw-prune-shared-');
+    const dirs = ['api', 'web'].map((name) => path.join(parent, name));
+    for (const dir of dirs) {
+      execFileSync('git', ['init', '-b', 'main', dir], { stdio: 'ignore' });
+      execFileSync(
+        'git',
+        ['-C', dir, '-c', 'user.email=a@b.c', '-c', 'user.name=t', 'commit', '--allow-empty', '-m', 'init'],
+        { stdio: 'ignore' },
+      );
+    }
+    const [apiDir, webDir] = dirs;
+    const api = makeRepo('api', apiDir);
+    const web = makeRepo('web', webDir, 'frontend');
+    const apiPlan = buildRepoPlan(api, 'demo', '1.2.0', 'main');
+    const webPlan = buildRepoPlan(web, 'demo', '1.2.0', 'main');
+    createWorktreesAtomically(
+      new Map([
+        ['api', api],
+        ['web', web],
+      ]),
+      [apiPlan, webPlan],
+    );
+
+    removeWorktreeKeepingBranch(api, apiPlan);
+    expect(fs.existsSync(path.dirname(apiPlan.worktreePath))).toBe(true);
+    removeWorktreeKeepingBranch(web, webPlan);
+    expect(fs.existsSync(path.dirname(apiPlan.worktreePath))).toBe(false);
+    expect(fs.existsSync(path.dirname(path.dirname(apiPlan.worktreePath)))).toBe(false);
   });
 
   it('refuses paths outside the aw-worktrees root and unregistered directories', () => {
@@ -2152,6 +2203,14 @@ describe('aw agent runtime abstraction', () => {
       }),
       retryPrompt: () => 'resume from checkpoint',
       sendPrompt: () => true,
+      classifyScreen: () => ({
+        running: false,
+        idle: true,
+        inputPending: false,
+        errorEvidence: false,
+        evidence: '',
+        lastPrompt: '',
+      }),
       hasSessionEvidence: (sessionId) => Boolean(sessionId),
       ...overrides,
     };

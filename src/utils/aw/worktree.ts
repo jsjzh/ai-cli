@@ -536,6 +536,7 @@ export function removeWorktreeKeepingBranch(
   }
   if (!fs.existsSync(plan.worktreePath)) {
     git(repo.path, ['worktree', 'prune'], 10_000);
+    pruneEmptyWorktreeDirs(repo.path, plan.worktreePath);
     return;
   }
   const registered = listRegisteredWorktrees(repo.path).find((entry) =>
@@ -558,5 +559,21 @@ export function removeWorktreeKeepingBranch(
   }
   if (fs.existsSync(plan.worktreePath)) {
     throw new Error(`git worktree remove 后目录仍存在：${plan.worktreePath}`);
+  }
+  pruneEmptyWorktreeDirs(repo.path, plan.worktreePath);
+}
+
+/** 删除 worktree 后清掉 aw-worktrees 下变空的 `<project>/<version>` 目录（不删 aw-worktrees 本身）。 */
+export function pruneEmptyWorktreeDirs(repoPath: string, worktreePath: string): void {
+  const root = path.resolve(worktreeRootForRepo(repoPath));
+  let current = path.resolve(path.dirname(worktreePath));
+  while (isPathInside(root, current)) {
+    try {
+      if (fs.readdirSync(current).length > 0) return;
+      fs.rmdirSync(current);
+    } catch {
+      return;
+    }
+    current = path.dirname(current);
   }
 }

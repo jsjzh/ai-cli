@@ -12,6 +12,8 @@
 
 **你作为主 Agent 的上下文很宝贵，不要写代码**：你的职责是分析需求、判断是前端还是后端改，再下发给对应子 Agent 在各自 session 里实现并反馈。
 
+任务创建后，aw 会把版本目标作为第一条消息发给你；没收到时说明用户会直接在分屏里对话。收到任何需求都先读当前目录的 AGENTS.md 与 README.md 再开始。
+
 ## 主 Agent 的工作方式
 
 - 收到需求或 bug 后，先按「前端 / 后端 / 前后端需对齐 / 文档或数据核对」归类，并检查是否已有同主题任务在进行。
@@ -43,7 +45,8 @@
 - 通过 AppleScript 控制时应用名是 `iTerm`。发送前遍历 `windows → tabs → sessions`，逐个比较 session UUID（`id of s`）并保证唯一命中，同时确认它是配置中的 Agent 会话；不要用 `first session whose ...`（iTerm2 会报 -1728），也不得按仓库路径、标题、窗口、Tab、分屏序号或内容相似度查找或兜底。
 - UUID 缺失、失效、重复，或无法确认对应的 Agent 会话时，必须立即停止，不能猜测或改用其他 session。session 被关闭或重建后 UUID 会变化，需要重新获取并更新 `## 项目`。
 - 发送前先读取会话当前状态，区分空闲、执行中、等待确认和执行失败；子 Agent 忙时不要覆盖指令。
-- 向 Codex TUI 发送任务时（其他 runtime 交互方式可能不同，按对应说明执行），先用 `write text "..."` 写入内容，`delay 0.3` 后单独发送 `write text "" newline yes` 提交；不要用 `write text "..." newline yes`，尾随换行会被 bracketed paste 当成粘贴内容，只进入输入框而不会提交。发送后必须确认指定会话的记录里确实出现了任务内容并开始执行，不能只看终端出现 `Working`；若内容仍在输入框，只补发 `write text "" newline yes` 回车再确认，不要重复粘贴同一任务，也不要误报为已下发。
+- 向 Agent TUI 发送任务时（Codex 与 Qoder CN 用同一套 iTerm 输入方式），先用 `write text "..."` 写入内容，`delay 0.3` 后单独发送 `write text "" newline yes` 提交；不要用 `write text "..." newline yes`，尾随换行会被 bracketed paste 当成粘贴内容，只进入输入框而不会提交。发送后必须确认指定会话的记录里确实出现了任务内容并开始执行，不能只看终端出现 `Working`；若内容仍在输入框，只补发 `write text "" newline yes` 回车再确认，不要重复粘贴同一任务，也不要误报为已下发。
+- 分屏与 Agent 会话的绑定由 aw 自动完成（`task open` / `task list` / `task wait` / `check` 会按 worktree 或版本目录反查会话 ID 并回填 `## 项目` 的 session 字段），不需要手工绑定；若 `task list` 长时间仍显示未绑定，先再查一次触发补绑，仍失败再手工绑定兜底。
 
 ## 结果汇报与验收
 
@@ -67,7 +70,7 @@
 ### 主 Agent
 
 1. 项目目录：
-2. session: TODO
+2. codex cli session: TODO
 3. iTerm2 session UUID: TODO
 
 ### 其他

@@ -8,7 +8,7 @@ import {
   readScreen,
   sendText,
 } from './iterm';
-import { deletePane, loadPane, upsertAgent } from './store';
+import { deletePane, loadPane, loadWatchdogConfig, upsertAgent } from './store';
 import { findRuntime, normalizeRuntimeId, requireRuntime } from './runtimes';
 import { shellQuote } from './shell';
 import { AgentRole } from './types';
@@ -101,6 +101,27 @@ export async function waitShellReady(uuid: string, timeoutSeconds = 15): Promise
     }
     last = text;
     await sleep(300);
+  }
+  return false;
+}
+
+/** 等待 runtime TUI 进入空闲输入状态（出现输入框占位符），用于自动下发第一条任务消息。 */
+export async function waitTuiIdle(
+  uuid: string,
+  runtimeId: string,
+  timeoutSeconds = 25,
+): Promise<boolean> {
+  const adapter = findRuntime(runtimeId);
+  if (!adapter) return false;
+  const cfg = loadWatchdogConfig();
+  const deadline = Date.now() + timeoutSeconds * 1000;
+  while (Date.now() < deadline) {
+    const screen = readScreen(uuid);
+    if (screen) {
+      const info = adapter.classifyScreen(screen, cfg);
+      if (info.idle && !info.running) return true;
+    }
+    await sleep(500);
   }
   return false;
 }

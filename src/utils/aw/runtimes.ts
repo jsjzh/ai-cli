@@ -8,7 +8,7 @@ import {
   qoderLaunchCommand,
 } from './qoder';
 import { findRollout, findThreadByCwd, summarizeRollout } from './rollout';
-import { classifyScreen } from './screen';
+import { classifyQoderScreen, classifyScreen as classifyCodexScreen } from './screen';
 import { shellQuote } from './shell';
 import {
   AgentRecord,
@@ -69,6 +69,8 @@ export interface RuntimeAdapter {
   ): { pid: string | null; source: string };
   findSessionByCwd(cwd: string, options: { minCreatedAt: number }): string | null;
   inspect(ctx: RuntimeInspectContext, deps: RuntimeInspectDeps): RuntimeInspection;
+  /** 把屏幕文本判成空闲 / 执行中等状态；启动后据此判断 TUI 是否就绪。 */
+  classifyScreen(screen: string, cfg: WatchdogConfig): ScreenInfo;
   retryPrompt(role: AgentRole): string;
   sendPrompt(sessionUuid: string, prompt: string): boolean;
   /** 是否能找到该会话的落盘证据（Codex 为 rollout 文件）。 */
@@ -143,7 +145,7 @@ const CODEX_ADAPTER: RuntimeAdapter = {
     const { pid, source: pidSource } = codexFindPid(agent, psRows);
     const rollout = summarizeRollout(findSession(agent.threadId ?? ''));
     const screen = matches.length === 1 && readScreen ? readScreen(uuid) : null;
-    const screenInfo = classifyScreen(screen ?? '', cfg);
+    const screenInfo = classifyCodexScreen(screen ?? '', cfg);
 
     let state: string;
     if (!pid) state = 'process_missing';
@@ -178,6 +180,7 @@ const CODEX_ADAPTER: RuntimeAdapter = {
   },
   retryPrompt: (role) => RETRY_PROMPTS[role === 'main' ? 'main' : 'sub'],
   sendPrompt: (sessionUuid, prompt) => sendText(sessionUuid, prompt),
+  classifyScreen: (screen, cfg) => classifyCodexScreen(screen, cfg),
   hasSessionEvidence: (sessionId) => Boolean(findRollout(sessionId)),
 };
 
@@ -200,6 +203,7 @@ const QODERCN_ADAPTER: RuntimeAdapter = {
     inspectQoderAgent(ctx, { readScreen: deps.readScreen, findSession: deps.findSession }),
   retryPrompt: (role) => RETRY_PROMPTS[role === 'main' ? 'main' : 'sub'],
   sendPrompt: (sessionUuid, prompt) => sendText(sessionUuid, prompt),
+  classifyScreen: (screen, cfg) => classifyQoderScreen(screen, cfg),
   hasSessionEvidence: (sessionId) => qoderHasSessionEvidence(sessionId),
 };
 

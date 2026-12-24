@@ -5,9 +5,9 @@ import pc from 'picocolors';
 import { syncProjectSectionsFile } from '../../utils/aw/agents';
 import { reconcileLaunched } from '../../utils/aw/bind-auto';
 import { spawnBindWatcher } from '../../utils/aw/bind-watch';
-import { liveSessionUuids } from '../../utils/aw/iterm';
+import { liveSessionUuids, sendText } from '../../utils/aw/iterm';
 import { isWatchdogLoaded } from '../../utils/aw/launchd';
-import { launchWithScript, newTabScriptFor } from '../../utils/aw/launch';
+import { launchWithScript, newTabScriptFor, waitTuiIdle } from '../../utils/aw/launch';
 import { versionDir } from '../../utils/aw/paths';
 import {
   isoNow,
@@ -15,7 +15,7 @@ import {
   loadProjectRecord,
   saveProjectRecord,
 } from '../../utils/aw/store';
-import { buildTaskPlans, sectionsForRepoIds } from '../../utils/aw/task';
+import { buildKickoffPrompt, buildTaskPlans, sectionsForRepoIds } from '../../utils/aw/task';
 import { bootstrapVersionDir } from '../../utils/aw/templates';
 import { chooseRepoRuntimes, chooseRuntimes } from '../../utils/aw/runtime-prompt';
 import { runtimeLabel } from '../../utils/aw/runtimes';
@@ -157,7 +157,7 @@ export default async function taskNew(): Promise<void> {
     {
       type: 'input',
       name: 'description',
-      message: '这次版本要做什么（写入 README 与 aw 记录）',
+      message: '这次版本要做什么（写入 README / aw 记录，并作为主 Agent 的第一条消息）',
       validate: (input: string) => (input.trim() ? true : '不能为空'),
     },
   ]);
@@ -274,6 +274,20 @@ export default async function taskNew(): Promise<void> {
     if (bound.length > 0) {
       console.log(pc.green(`✔ 已自动绑定 ${bound.length} 个 Agent 会话`));
       for (const item of bound) console.log(pc.dim(`  - ${item.agentId} → ${item.threadId}`));
+    }
+    const mainPlan = result.plans.find((plan) => plan.role === 'main');
+    if (mainPlan?.sessionUuid) {
+      const ready = await waitTuiIdle(mainPlan.sessionUuid, mainPlan.runtime);
+      const sent =
+        ready &&
+        sendText(mainPlan.sessionUuid, buildKickoffPrompt(project.id, versionValue, descriptionValue));
+      if (sent) {
+        console.log(pc.green('\u2714 已把版本目标作为第一条消息发给主 Agent，主 Agent 会自行拆分调度'));
+      } else {
+        console.log(
+          pc.yellow('\u26a0 主 Agent 分屏尚未就绪，未自动下发版本目标：请在该分屏手动输入需求开始对话'),
+        );
+      }
     }
     if (unbound.length > 0) {
       const watching = spawnBindWatcher();

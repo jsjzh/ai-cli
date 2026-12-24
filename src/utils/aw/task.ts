@@ -111,6 +111,17 @@ export function buildTaskPlans(
   });
 }
 
+/** task new 拉起后自动发给主 Agent 的第一条消息：版本目标 + 按 AGENTS.md 的主 Agent 流程推进。 */
+export function buildKickoffPrompt(projectId: string, version: string, description: string): string {
+  const goal = description.trim() || '见版本目录 README / 需求文档';
+  return (
+    `${projectId}/${version} 任务已创建，子 Agent 已拉起（cli aw task list --json 可查看会话与绑定状态）。` +
+    `版本目标：${goal}。` +
+    `请先读当前目录的 AGENTS.md 与 README.md，按主 Agent 流程确认现状并拆分派发子 Agent，` +
+    `下发后用 cli aw task wait ${projectId}/${version} --json 阻塞等待并验收汇报。`
+  );
+}
+
 /** 解析 `<project>/<version>`；未提供时交互式选择。 */
 export async function resolveTaskTarget(
   workspace: string,
