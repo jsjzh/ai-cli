@@ -9,6 +9,7 @@ import {
 } from '../../utils/aw/store';
 import { applyTaskDone, preflightTaskDone } from '../../utils/aw/task-done';
 import { truncateLabel } from '../../utils/aw/text';
+import { commitWorkspaceDocs } from '../../utils/aw/workspace-git';
 import { parseArgs, requireWorkspace } from '../../utils/aw/workspace';
 
 async function resolveDoneTarget(
@@ -146,4 +147,26 @@ export default async function taskDone(args: string[] = []): Promise<void> {
       `✔ 任务 ${project.id}/${task.version} 已完成并清理（注销 ${result.removedAgents} 个 Agent）。`,
     ),
   );
+
+  // 任务收尾后把本次任务相关的 workspace 文档提交到 workspace 本地 git（不 push）。
+  const commit = commitWorkspaceDocs({
+    workspace,
+    projectId: project.id,
+    version: task.version,
+  });
+  if (commit.committed) {
+    const hash = (commit.commit ?? '').slice(0, 8);
+    console.log(
+      pc.green(`✔ 已提交 workspace 文档：${hash}（${commit.files} 个文件；仅本地，未 push）。`),
+    );
+  } else if (commit.error) {
+    console.log(pc.yellow(`⚠ workspace 文档自动提交失败：${commit.error}`));
+    console.log(
+      pc.dim(
+        `  可稍后在 workspace 手工提交：git -C ${workspace} add -A -- projects/${project.id} .aw/projects/${project.id}.json && git -C ${workspace} commit -m "chore(aw): 完成 ${project.id}/${task.version}"`,
+      ),
+    );
+  } else if (commit.skippedReason === 'no_changes') {
+    console.log(pc.dim('workspace 文档无变更，跳过自动提交。'));
+  }
 }

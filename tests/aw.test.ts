@@ -81,6 +81,7 @@ import {
   collectTaskWorktreeRows,
   summarizeTaskWorktrees,
 } from '../src/utils/aw/status';
+import { commitWorkspaceDocs } from '../src/utils/aw/workspace-git';
 
 const tmpRoots: string[] = [];
 function makeTempDir(prefix: string): string {
@@ -1065,6 +1066,70 @@ describe('aw task done', () => {
       alreadyMerged: true,
     });
     expect(gitTip(repoDir, 'develop')).toBe(tip);
+  });
+});
+
+describe('aw workspace docs auto commit', () => {
+  it('skips when workspace is not a git repo', () => {
+    const workspace = makeTempDir('aw-ws-nogit-');
+    expect(commitWorkspaceDocs({ workspace, projectId: 'demo', version: '1.0.0' })).toEqual({
+      committed: false,
+      skippedReason: 'not_git_repo',
+    });
+  });
+
+  it('commits only task paths and leaves other staged changes alone', () => {
+    const workspace = makeTempDir('aw-ws-git-');
+    execFileSync('git', ['init', '-b', 'main', workspace], { stdio: 'ignore' });
+    execFileSync('git', ['-C', workspace, 'config', 'user.email', 'a@b.c'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', workspace, 'config', 'user.name', 't'], { stdio: 'ignore' });
+    fs.mkdirSync(path.join(workspace, 'projects/demo/versions/1.0.0'), { recursive: true });
+    fs.mkdirSync(path.join(workspace, '.aw/projects'), { recursive: true });
+    fs.writeFileSync(path.join(workspace, '.aw/projects/demo.json'), '{}\n', 'utf8');
+    fs.writeFileSync(path.join(workspace, 'README.md'), 'ws\n', 'utf8');
+    execFileSync('git', ['-C', workspace, 'add', '-A'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', workspace, 'commit', '-m', 'init'], { stdio: 'ignore' });
+
+    // 任务文档改动 + 并行任务已 staged 的无关文件
+    fs.writeFileSync(
+      path.join(workspace, 'projects/demo/versions/1.0.0/验收结论.md'),
+      'ok\n',
+      'utf8',
+    );
+    fs.writeFileSync(path.join(workspace, '.aw/projects/demo.json'), '{"done":true}\n', 'utf8');
+    fs.writeFileSync(path.join(workspace, 'unrelated.md'), 'wip\n', 'utf8');
+    execFileSync('git', ['-C', workspace, 'add', 'unrelated.md'], { stdio: 'ignore' });
+
+    const result = commitWorkspaceDocs({ workspace, projectId: 'demo', version: '1.0.0' });
+    expect(result.committed).toBe(true);
+    expect(result.files).toBe(2);
+    expect(result.commit).toBe(gitTip(workspace, 'HEAD'));
+    expect(
+      execFileSync('git', ['-C', workspace, 'log', '-1', '--format=%s'], {
+        encoding: 'utf8',
+      }).trim(),
+    ).toBe('chore(aw): 完成 demo/1.0.0');
+    const committedFiles = execFileSync(
+      'git',
+      ['-c', 'core.quotepath=false', '-C', workspace, 'show', '--name-only', '--format=', 'HEAD'],
+      { encoding: 'utf8' },
+    )
+      .split('\n')
+      .filter(Boolean)
+      .sort();
+    expect(committedFiles).toEqual([
+      '.aw/projects/demo.json',
+      'projects/demo/versions/1.0.0/验收结论.md',
+    ]);
+    // 其他路径的 staged 改动不被本次提交带走
+    expect(
+      execFileSync('git', ['-C', workspace, 'status', '--porcelain'], { encoding: 'utf8' }).trim(),
+    ).toBe('A  unrelated.md');
+
+    expect(commitWorkspaceDocs({ workspace, projectId: 'demo', version: '1.0.0' })).toEqual({
+      committed: false,
+      skippedReason: 'no_changes',
+    });
   });
 });
 

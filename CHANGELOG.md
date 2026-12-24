@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.16] - 2026-12-24
+
+### 功能补全
+
+- **aw task done**: 任务收尾后自动把 workspace 文档提交到本地 git：范围限定 `projects/<project>/` 与 `.aw/projects/<project>.json`，只本地提交、不 push；workspace 不是 git 仓库或无改动时跳过，提交失败只告警。提交信息 `chore(aw): 完成 <project>/<version>`。
+
 ## [1.2.15] - 2026-12-24
 
 ### 功能补全

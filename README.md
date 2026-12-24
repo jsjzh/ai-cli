@@ -94,7 +94,7 @@ try { execSync('uv sync', { stdio: 'inherit' }); } catch {}
 | `task list [--all] [--json]` | 列出在册 Agent、父子关系、状态与 bind 情况；`--json` 输出稳定结构 |
 | `task open [p/v]` | 在当前 iTerm 窗口新 tab 按 main-top 重新拉起版本分屏（旧单仓库任务自动补齐主 Agent；已 bind 的用 `codex resume`；`--force` 覆盖存活会话检查） |
 | `task add [p/v]` | 给已有版本追加仓库（先建 worktree，再在存活主 Agent 所在 tab 追加分屏） |
-| `task done [p/v]` | 结束任务：预检存活分屏与工作区 → 把 `aw-version/<version>` 以 `--no-ff` 合入基线分支 → 询问是否推送基线（默认是）→ 二次确认（默认否）→ 删除 worktree 与本地任务分支、注销该任务 Agent；失败可修复后重跑续做 |
+| `task done [p/v]` | 结束任务：预检存活分屏与工作区 → 把 `aw-version/<version>` 以 `--no-ff` 合入基线分支 → 询问是否推送基线（默认是）→ 二次确认（默认否）→ 删除 worktree 与本地任务分支、注销该任务 Agent → 自动把 `projects/<project>/` 与 `.aw/projects/<project>.json` 的改动提交到 workspace 本地 git（仅本地、不 push）；失败可修复后重跑续做 |
 | `task clean [p/v]` | 救援命令：只清理版本 worktree（保留本地分支与版本文档；脏目录需二次确认） |
 | `task wait [p/v] [--json]` | 供主 Agent 阻塞等待当前版本的子 Agent：全部完成或出现需要处理的状态后返回；429 继续由 watchdog 处理；`--json` 输出最终结果对象 |
 | `status [p \| p/v] [--json]` | 查看项目与版本详情：任务状态（进行中/已完成）、worktree 合并/推送/清理状态、Agent bind 与存活状态；`--json` 输出稳定结构 |
@@ -109,6 +109,7 @@ try { execSync('uv sync', { stdio: 'inherit' }); } catch {}
 - 每个任务固定有一个主 Agent，仓库数量只决定子 Agent 数量；版本 `AGENTS.md` 始终保留主 Agent 小节，子 Agent 的 parentId 始终指向主 Agent。版本 `AGENTS.md` 的 `## 项目` 小节由 `task new` / `task open` / `task add` / `bind` 自动维护，记录每个 Agent 的目录、Codex thread 与 iTerm2 session UUID。旧单仓库任务执行 `task open` 时会自动补齐主 Agent，并在新 tab 尽量恢复原子 Agent thread。
 - `task wait` 不进入交互菜单，默认按当前 Codex thread 识别主 Agent，也支持显式传入 `<project>/<version>`；`--timeout` 默认 1800 秒，`0` 表示不超时，`--interval` 默认 5 秒。主 Agent 必须等待该命令真正退出（shell 工具返回后台会话时继续等待该会话），不能只启动命令就结束本轮。子 Agent 429 仍只由 watchdog 自动续跑。
 - 只读命令 `project list` / `task list` / `status` / `doctor` / `check` 支持 `--json`：输出带 `schemaVersion: 1`，时间字段使用 ISO-8601，字段保留原始值（描述不按表格截断）；出错时返回结构化 `error: { code, message }`（`status` 另带 `scope` / `target`，`task wait` 另带 `target`）并将退出码置为 1；未加 `--json` 时保持原有输出（`check` 默认输出本就是 JSON）。`task wait <project>/<version> --json` 的进度与补绑提示写入 stderr，stdout 只在结束时输出一个结果对象（`status` 为 `all_completed` / `attention` / `timeout` / `no_agents` / `error`）；`all_completed` 与 `no_agents` 退出码为 0，其余异常退出码为 1。
+- `task done` 完成后会自动对 workspace 做一次收尾提交：仅当 workspace 是本地 git 仓库，且范围限定为 `projects/<project>/` 与 `.aw/projects/<project>.json`（`git commit -- <pathspec>`，不会带走并行任务已暂存的改动），提交信息 `chore(aw): 完成 <project>/<version>`；绝不 push。workspace 不是 git 仓库或无改动时跳过；提交失败只告警不改变任务完成状态。之后新增的文档改动（上线准备、发布记录等）由主 Agent 继续手动 `git add/commit`。
 - `task done` 不允许基线分支为 `main` / `master`；必须合并（`git merge --no-ff`），不提供「不合并」选项。多仓库按顺序串行处理，任一仓库合并或推送失败立即停止并保留现场，不回溯已成功收尾的仓库；修复后重跑会跳过已合并/已推送/已清理的步骤。全部成功后写入 `doneAt` / `mergedAt` / `mergeCommit` / `pushedAt` / `cleanedAt`，保留版本目录与 aw 记录，仅删除 worktree、已合并的本地任务分支，并注销该任务的 Agent 登记（不停止全局 429 看护，也不会自动关闭 iTerm 分屏）。`task clean` 仅作为只清 worktree 的救援命令。
 - 429 判定沿用「优先看 rollout 的 task_started/task_complete/turn_aborted 事件 + 屏幕证据」的口径，按退避与日/轮预算自动补发续跑，不检查任务产物。
 
