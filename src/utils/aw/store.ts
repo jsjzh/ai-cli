@@ -96,6 +96,40 @@ export function removeAgent(agentId: string, home: string = homeDir()): boolean 
   return true;
 }
 
+/** 注销某个版本的全部 Agent（registry / state / pane），用于 task done。 */
+export function removeTaskAgents(
+  project: string,
+  version: string,
+  home: string = homeDir(),
+): number {
+  const ids = new Set<string>();
+  const registry = loadRegistry(home);
+  for (const [agentId, agent] of Object.entries(registry.agents)) {
+    if (agent.project === project && agent.version === version) {
+      ids.add(agentId);
+      delete registry.agents[agentId];
+    }
+  }
+  if (ids.size > 0) saveRegistry(registry, home);
+
+  for (const pane of listPanes(home)) {
+    if (pane.project === project && pane.version === version) {
+      ids.add(pane.agentId);
+      deletePane(pane.agentId, home);
+    }
+  }
+
+  const state = loadState(home);
+  let stateChanged = false;
+  for (const agentId of ids) {
+    if (!state.agents[agentId]) continue;
+    delete state.agents[agentId];
+    stateChanged = true;
+  }
+  if (stateChanged) saveState(state, home);
+  return ids.size;
+}
+
 export function panePath(agentId: string, home: string = homeDir()): string {
   return path.join(panesDir(home), `${agentId}.json`);
 }

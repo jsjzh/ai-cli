@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.2.12] - 2026-12-24
+
+### 功能补全
+
+- **aw task done**: 新增 `cli aw task done [p/v]` 结束任务：无参数时列出未完成任务，交互前完整预检（iTerm 可达、无存活分屏、主仓库与 worktree 干净、无未完成 git 操作、基线未被其他 worktree 占用）；预检通过后询问是否推送基线（默认是）并二次确认（默认否）；按仓库串行 `git merge --no-ff` 合入基线，删除 worktree 与已合并的本地任务分支，注销该任务 Agent（registry / state / panes）；写入 `doneAt` / `mergedAt` / `mergeCommit` / `pushedAt` / `cleanedAt`，多仓库失败立即停止并支持修复后重跑续做；`task clean` 保留为只清 worktree 的救援命令
+- **aw worktree**: `task new` / `task add` 选择基线分支时禁止 `main` / `master`（`stable`、`develop` 等集成分支允许）；已完成任务不能 `task open` 或追加仓库
+- **aw status**: 展示任务已完成状态与完成时间，worktree 表增加合并 / 推送 / 清理状态，已完成任务不再误报无 Agent
+
+### BUG 修复
+
+- 无
+
 ## [1.2.11] - 2026-12-23
 
 ### 功能补全

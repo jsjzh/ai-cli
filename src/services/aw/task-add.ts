@@ -18,7 +18,7 @@ import {
 import { REPO_ROLE_LABELS, RepoPlan } from '../../utils/aw/types';
 import { parseArgs, requireWorkspace } from '../../utils/aw/workspace';
 import {
-  branchPickerChoices,
+  baselineBranchPickerChoices,
   buildRepoPlan,
   createWorktreesAtomically,
   getCurrentBranch,
@@ -35,6 +35,12 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
   const target = await resolveTaskTarget(workspace, positional);
   if (!target) return;
   const { project, task } = target;
+
+  if (task.doneAt) {
+    console.log(pc.yellow(`任务 ${project.id}/${task.version} 已完成，不能再追加仓库。`));
+    process.exitCode = 1;
+    return;
+  }
 
   if (!task.repoPlans || task.repoPlans.length === 0) {
     console.log(
@@ -88,12 +94,22 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
       return;
     }
     const current = getCurrentBranch(repo.path);
+    const baselineChoices = baselineBranchPickerChoices(branches, repo.defaultBranch, current);
+    if (baselineChoices.length === 0) {
+      console.log(
+        pc.red(
+          `✖ 仓库只有 main/master 分支，不能作为任务基线；请先创建 stable 或 develop 分支：${repo.path}`,
+        ),
+      );
+      process.exitCode = 1;
+      return;
+    }
     const { baseline } = await inquirer.prompt([
       {
         type: 'search-list',
         name: 'baseline',
-        message: `${repo.id}：选择基线分支（worktree 从此分支创建）`,
-        choices: branchPickerChoices(branches, repo.defaultBranch, current),
+        message: `${repo.id}：选择基线分支（worktree 从此分支创建，不能使用 main/master）`,
+        choices: baselineChoices,
       },
     ]);
     baselineByRepo.set(repoId, String(baseline));

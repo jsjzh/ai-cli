@@ -75,7 +75,7 @@ function renderOverview(workspace: string): void {
     if (project.tasks.length === 0) continue;
     console.log(pc.bold(pc.cyan(`\n${projectTitle(project)} 版本`)));
     const taskTable = new Table({
-      head: ['版本', '仓库', 'Worktree', '描述'],
+      head: ['版本', '仓库', '状态', 'Worktree', '描述'],
       style: TABLE_STYLE,
     });
     for (const task of project.tasks) {
@@ -83,6 +83,7 @@ function renderOverview(workspace: string): void {
       taskTable.push([
         task.version,
         task.repos.join(', ') || '-',
+        task.doneAt ? '已完成' : '进行中',
         worktreeSummaryLabel(summary),
         truncateLabel(task.description || '-', 40),
       ]);
@@ -126,7 +127,7 @@ function renderProject(workspace: string, project: ProjectRecord): void {
   const live = liveSessionUuids();
   const agents = Object.values(registry.agents);
   const taskTable = new Table({
-    head: ['版本', '仓库', 'Worktree', 'Agent', '描述'],
+    head: ['版本', '仓库', '状态', 'Worktree', 'Agent', '描述'],
     style: TABLE_STYLE,
   });
   for (const task of project.tasks) {
@@ -136,6 +137,7 @@ function renderProject(workspace: string, project: ProjectRecord): void {
     taskTable.push([
       task.version,
       task.repos.join(', ') || '-',
+      task.doneAt ? '已完成' : '进行中',
       worktreeSummaryLabel(summary),
       taskAgents.length > 0 ? `${taskAgents.length} 登记 · ${aliveCount} 存活` : '-',
       truncateLabel(task.description || '-', 40),
@@ -149,6 +151,7 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
   console.log(task.description || pc.dim('(无描述)'));
   console.log(pc.dim(`目录：${versionDir(workspace, project.id, task.version)}`));
   console.log(pc.dim(`创建：${shortTime(task.createdAt)}`));
+  if (task.doneAt) console.log(pc.dim(`完成：${shortTime(task.doneAt)}`));
 
   console.log(pc.bold('\nWorktree'));
   const rows = collectTaskWorktreeRows(project, task);
@@ -156,7 +159,7 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
     console.log(pc.yellow('  (该版本没有仓库)'));
   } else {
     const worktreeTable = new Table({
-      head: ['仓库', '角色', '基线分支', '任务分支', '路径', '存在', '脏', '清理'],
+      head: ['仓库', '角色', '基线分支', '任务分支', '路径', '存在', '脏', '合并', '推送', '清理'],
       style: TABLE_STYLE,
     });
     for (const row of rows) {
@@ -166,6 +169,11 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
         : row.state.dirty
           ? `是（${row.state.changedFiles.length}）`
           : '否';
+      const merged = row.mergedAt
+        ? row.mergeCommit
+          ? `是（${row.mergeCommit.slice(0, 8)}）`
+          : '是'
+        : '-';
       worktreeTable.push([
         row.repoId,
         row.role ? (REPO_ROLE_LABELS[row.role] ?? row.role) : '-',
@@ -174,6 +182,8 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
         row.worktreePath || '-',
         exists,
         dirty,
+        merged,
+        row.pushedAt ? '是' : '-',
         row.cleaned ? '是' : '否',
       ]);
     }
@@ -186,7 +196,9 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
   const live = liveSessionUuids();
   const agents = collectTaskAgentRows(project, task, Object.values(registry.agents), live);
   if (agents.length === 0) {
-    console.log(pc.yellow('  (还没有登记的 Agent 会话)'));
+    console.log(
+      pc.yellow(task.doneAt ? '  (任务已完成，Agent 已注销)' : '  (还没有登记的 Agent 会话)'),
+    );
     return;
   }
   const agentTable = new Table({

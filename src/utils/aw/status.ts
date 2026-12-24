@@ -9,6 +9,9 @@ export interface TaskWorktreeRow {
   worktreePath: string;
   legacy: boolean;
   cleaned: boolean;
+  mergedAt: string;
+  mergeCommit: string;
+  pushedAt: string;
   state: WorktreeState;
 }
 
@@ -58,6 +61,9 @@ export function collectTaskWorktreeRows(
         worktreePath,
         legacy: true,
         cleaned: false,
+        mergedAt: '',
+        mergeCommit: '',
+        pushedAt: '',
         state: worktreePath ? getWorktreeState(worktreePath) : emptyState(),
       };
     }
@@ -72,6 +78,9 @@ export function collectTaskWorktreeRows(
       worktreePath,
       legacy: false,
       cleaned,
+      mergedAt: plan?.mergedAt ?? '',
+      mergeCommit: plan?.mergeCommit ?? '',
+      pushedAt: plan?.pushedAt ?? '',
       state: worktreePath && !cleaned ? getWorktreeState(worktreePath) : emptyState(),
     };
   });

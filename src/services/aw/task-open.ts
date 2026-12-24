@@ -26,6 +26,12 @@ export default async function taskOpen(args: string[] = []): Promise<void> {
   if (!target) return;
   const { project, task } = target;
 
+  if (task.doneAt) {
+    console.log(pc.yellow(`任务 ${project.id}/${task.version} 已完成，不能重新拉起。`));
+    process.exitCode = 1;
+    return;
+  }
+
   const dir = versionDir(workspace, project.id, task.version);
   const agentsFile = path.join(dir, 'AGENTS.md');
   if (!fs.existsSync(agentsFile)) {

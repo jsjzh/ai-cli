@@ -19,11 +19,17 @@ import { classifyScreen } from '../src/utils/aw/screen';
 import { shellQuote } from '../src/utils/aw/shell';
 import { registryPath } from '../src/utils/aw/paths';
 import {
+  listPanes,
   loadProjectRecord,
   loadRegistry,
+  loadState,
+  savePane,
   saveProjectRecord,
+  saveRegistry,
+  saveState,
   writeJsonFile,
 } from '../src/utils/aw/store';
+import { applyTaskDone, preflightTaskDone } from '../src/utils/aw/task-done';
 import { filterLaunchSections } from '../src/utils/aw/task';
 import {
   bootstrapVersionDir,
@@ -48,13 +54,16 @@ import {
 } from '../src/utils/aw/wait';
 import { isValidVersion } from '../src/utils/aw/workspace';
 import {
+  baselineBranchPickerChoices,
   branchPickerChoices,
   buildRepoPlan,
   createWorktreesAtomically,
   expectedWorktreePath,
   getWorktreeState,
+  isForbiddenBaselineBranch,
   isPathInsideWorktreeRoot,
   listRegisteredWorktrees,
+  mergeBranchNoFf,
   orderedBranches,
   removeWorktreeKeepingBranch,
   rollbackWorktrees,
@@ -112,6 +121,48 @@ function localBranches(repo: string): string[] {
 
 function makeRepo(id: string, repoPath: string, role: RepoRecord['role'] = 'backend'): RepoRecord {
   return { id, name: id, role, path: repoPath, defaultBranch: 'main' };
+}
+
+function gitBranch(dir: string): string {
+  return execFileSync('git', ['-C', dir, 'branch', '--show-current'], {
+    encoding: 'utf8',
+  }).trim();
+}
+
+function gitTip(dir: string, ref: string): string {
+  return execFileSync('git', ['-C', dir, 'rev-parse', ref], { encoding: 'utf8' }).trim();
+}
+
+function commitFile(dir: string, file: string, content: string, message: string): string {
+  fs.writeFileSync(path.join(dir, file), content, 'utf8');
+  execFileSync('git', ['-C', dir, 'add', file], { stdio: 'ignore' });
+  execFileSync(
+    'git',
+    ['-C', dir, '-c', 'user.email=a@b.c', '-c', 'user.name=t', 'commit', '-m', message],
+    { stdio: 'ignore' },
+  );
+  return gitTip(dir, 'HEAD');
+}
+
+function commitOnBranch(
+  repoDir: string,
+  branch: string,
+  file: string,
+  content: string,
+  message: string,
+): string {
+  const origin = gitBranch(repoDir);
+  execFileSync('git', ['-C', repoDir, 'switch', branch], { stdio: 'ignore' });
+  const commit = commitFile(repoDir, file, content, message);
+  execFileSync('git', ['-C', repoDir, 'switch', origin], { stdio: 'ignore' });
+  return commit;
+}
+
+function addBareRemote(repoDir: string): string {
+  const bare = path.join(makeTempDir('aw-bare-'), 'remote.git');
+  execFileSync('git', ['init', '--bare', bare], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repoDir, 'remote', 'add', 'origin', bare], { stdio: 'ignore' });
+  return bare;
 }
 
 afterAll(() => {
@@ -375,11 +426,39 @@ describe('aw worktree naming and validation', () => {
 
   it('rejects an occupied worktree path', () => {
     const repoDir = makeGitRepo('aw-plan-path-');
+    execFileSync('git', ['-C', repoDir, 'branch', 'stable'], { stdio: 'ignore' });
     const repo = makeRepo('api', repoDir);
     const worktreePath = expectedWorktreePath(repoDir, 'demo', '1.2.0', 'api');
     fs.mkdirSync(worktreePath, { recursive: true });
-    expect(validateWorktreePlan(repo, 'demo', '1.2.0', 'main')).toEqual([
+    expect(validateWorktreePlan(repo, 'demo', '1.2.0', 'stable')).toEqual([
       `worktree 路径已存在或已登记：${worktreePath}`,
+    ]);
+  });
+
+  it('forbids main and master as task baselines', () => {
+    expect(isForbiddenBaselineBranch('main')).toBe(true);
+    expect(isForbiddenBaselineBranch('master')).toBe(true);
+    expect(isForbiddenBaselineBranch('stable')).toBe(false);
+    expect(isForbiddenBaselineBranch('develop')).toBe(false);
+
+    const choices = baselineBranchPickerChoices(
+      ['main', 'master', 'develop', 'stable'],
+      'develop',
+      'main',
+    );
+    expect(choices.map((c) => c.value)).toEqual(['develop', 'stable']);
+    expect(choices[0].name).toBe('develop（默认）');
+
+    const mainRepoDir = makeGitRepo('aw-plan-main-');
+    const mainRepo = makeRepo('api', mainRepoDir);
+    expect(validateWorktreePlan(mainRepo, 'demo', '1.2.0', 'main')).toEqual([
+      '基线分支不能使用 main，请选择 stable、develop 等集成分支',
+    ]);
+
+    const masterRepoDir = makeGitRepo('aw-plan-master-', 'master');
+    const masterRepo = makeRepo('api', masterRepoDir);
+    expect(validateWorktreePlan(masterRepo, 'demo', '1.2.0', 'master')).toEqual([
+      '基线分支不能使用 master，请选择 stable、develop 等集成分支',
     ]);
   });
 });
@@ -507,6 +586,449 @@ describe('aw worktree creation and cleanup', () => {
       '不是该仓库登记的 worktree',
     );
     expect(fs.existsSync(unregistered.worktreePath)).toBe(true);
+  });
+});
+
+describe('aw task done', () => {
+  function makeAgent(overrides: Partial<AgentRecord> = {}): AgentRecord {
+    return {
+      agentId: 'demo-1.2.0-api',
+      project: 'demo',
+      version: '1.2.0',
+      repoId: 'api',
+      role: 'backend',
+      cwd: '/x',
+      parentId: null,
+      sessionUuid: 'u1',
+      tty: 'ttys001',
+      threadId: 't1',
+      branch: 'aw-version/1.2.0',
+      registeredAt: 0,
+      updatedAt: 0,
+      ...overrides,
+    };
+  }
+
+  function setupDoneTask() {
+    const workspace = makeTempDir('aw-done-ws-');
+    const home = makeTempDir('aw-done-home-');
+    const repoDir = makeGitRepo('aw-done-repo-');
+    execFileSync('git', ['-C', repoDir, 'branch', 'develop'], { stdio: 'ignore' });
+    const repo: RepoRecord = { ...makeRepo('api', repoDir), defaultBranch: 'develop' };
+    const plan = buildRepoPlan(repo, 'demo', '1.2.0', 'develop');
+    createWorktreesAtomically(new Map([['api', repo]]), [plan]);
+    commitFile(plan.worktreePath, 'feature.txt', 'hello\n', 'feat: add feature');
+    const task: ProjectRecord['tasks'][number] = {
+      version: '1.2.0',
+      description: 'x',
+      repos: ['api'],
+      createdAt: '',
+      repoPlans: [plan],
+    };
+    const project: ProjectRecord = {
+      schemaVersion: 2,
+      id: 'demo',
+      displayName: 'Demo',
+      description: '',
+      createdAt: '',
+      repos: [repo],
+      tasks: [task],
+    };
+    saveProjectRecord(workspace, project);
+    return { workspace, home, repoDir, repo, plan, task, project };
+  }
+
+  it('merges with --no-ff, pushes, cleans up and unregisters agents', () => {
+    const ctx = setupDoneTask();
+    saveRegistry(
+      {
+        version: 1,
+        agents: {
+          'demo-1.2.0-api': makeAgent(),
+          'other-1.0.0-api': makeAgent({
+            agentId: 'other-1.0.0-api',
+            project: 'other',
+            version: '1.0.0',
+            sessionUuid: 'u-other',
+          }),
+        },
+      },
+      ctx.home,
+    );
+    saveState(
+      {
+        version: 1,
+        agents: {
+          'demo-1.2.0-api': { lastState: 'completed' },
+          'other-1.0.0-api': { lastState: 'running' },
+        },
+      },
+      ctx.home,
+    );
+    savePane(
+      {
+        agentId: 'demo-1.2.0-api',
+        project: 'demo',
+        version: '1.2.0',
+        repoId: 'api',
+        role: 'backend',
+        sessionUuid: 'u1',
+        tty: 'ttys001',
+        cwd: ctx.plan.worktreePath,
+        updatedAt: 0,
+      },
+      ctx.home,
+    );
+    savePane(
+      {
+        agentId: 'other-1.0.0-api',
+        project: 'other',
+        version: '1.0.0',
+        repoId: 'api',
+        role: 'backend',
+        sessionUuid: 'u-other',
+        tty: 'ttys002',
+        cwd: '/other',
+        updatedAt: 0,
+      },
+      ctx.home,
+    );
+
+    const preflight = preflightTaskDone({
+      project: ctx.project,
+      task: ctx.task,
+      liveSessions: new Set(),
+    });
+    expect(preflight.errors).toEqual([]);
+
+    const bare = addBareRemote(ctx.repoDir);
+    const result = applyTaskDone({
+      workspace: ctx.workspace,
+      project: ctx.project,
+      task: ctx.task,
+      rows: preflight.rows,
+      push: true,
+      home: ctx.home,
+    });
+    expect(result).toEqual({ ok: true, errors: [], processedRepos: 1, removedAgents: 1 });
+
+    // --no-ff 合并提交有两个父提交，且主仓库切回原分支
+    const parents = execFileSync(
+      'git',
+      ['-C', ctx.repoDir, 'rev-list', '--parents', '-n', '1', 'develop'],
+      { encoding: 'utf8' },
+    )
+      .trim()
+      .split(' ');
+    expect(parents).toHaveLength(3);
+    expect(ctx.plan.mergeCommit).toBe(parents[0]);
+    expect(gitBranch(ctx.repoDir)).toBe('main');
+
+    // 远端 develop 已更新
+    expect(gitTip(bare, 'refs/heads/develop')).toBe(gitTip(ctx.repoDir, 'develop'));
+
+    // worktree、本地任务分支已删除
+    expect(fs.existsSync(ctx.plan.worktreePath)).toBe(false);
+    expect(localBranches(ctx.repoDir)).not.toContain('aw-version/1.2.0');
+    expect(
+      listRegisteredWorktrees(ctx.repoDir).some((entry) => entry.branch === 'aw-version/1.2.0'),
+    ).toBe(false);
+
+    // 元数据保留版本目录并写入合并/推送/清理字段
+    expect(ctx.plan.mergedAt).toBeTruthy();
+    expect(ctx.plan.pushedAt).toBeTruthy();
+    expect(ctx.plan.cleanedAt).toBeTruthy();
+    expect(ctx.task.doneAt).toBeTruthy();
+    const saved = loadProjectRecord(ctx.workspace, 'demo');
+    expect(saved?.tasks[0].doneAt).toBeTruthy();
+    expect(saved?.tasks[0].repoPlans?.[0].mergeCommit).toBe(ctx.plan.mergeCommit);
+
+    // 只注销该任务的 Agent，其他任务不受影响
+    expect(Object.keys(loadRegistry(ctx.home).agents)).toEqual(['other-1.0.0-api']);
+    expect(Object.keys(loadState(ctx.home).agents)).toEqual(['other-1.0.0-api']);
+    expect(listPanes(ctx.home).map((pane) => pane.agentId)).toEqual(['other-1.0.0-api']);
+
+    // status 行带出合并/推送状态
+    const rows = collectTaskWorktreeRows(ctx.project, ctx.task);
+    expect(rows[0].cleaned).toBe(true);
+    expect(rows[0].mergedAt).toBe(ctx.plan.mergedAt);
+    expect(rows[0].mergeCommit).toBe(ctx.plan.mergeCommit);
+    expect(rows[0].pushedAt).toBe(ctx.plan.pushedAt);
+  });
+
+  it('records the merge before a failed push and only retries the push on re-run', () => {
+    const ctx = setupDoneTask();
+    const preflight = preflightTaskDone({
+      project: ctx.project,
+      task: ctx.task,
+      liveSessions: new Set(),
+    });
+    expect(preflight.errors).toEqual([]);
+
+    const first = applyTaskDone({
+      workspace: ctx.workspace,
+      project: ctx.project,
+      task: ctx.task,
+      rows: preflight.rows,
+      push: true,
+      home: ctx.home,
+    });
+    expect(first.ok).toBe(false);
+    expect(first.errors[0]).toContain('remote');
+    expect(ctx.plan.mergedAt).toBeTruthy();
+    expect(ctx.plan.pushedAt).toBeUndefined();
+    expect(ctx.plan.cleanedAt).toBeUndefined();
+    expect(ctx.task.doneAt).toBeUndefined();
+    expect(fs.existsSync(ctx.plan.worktreePath)).toBe(true);
+    const mergeTip = gitTip(ctx.repoDir, 'develop');
+
+    addBareRemote(ctx.repoDir);
+    const secondPreflight = preflightTaskDone({
+      project: ctx.project,
+      task: ctx.task,
+      liveSessions: new Set(),
+    });
+    expect(secondPreflight.errors).toEqual([]);
+    const second = applyTaskDone({
+      workspace: ctx.workspace,
+      project: ctx.project,
+      task: ctx.task,
+      rows: secondPreflight.rows,
+      push: true,
+      home: ctx.home,
+    });
+    expect(second.ok).toBe(true);
+    expect(gitTip(ctx.repoDir, 'develop')).toBe(mergeTip);
+    expect(ctx.plan.pushedAt).toBeTruthy();
+    expect(ctx.task.doneAt).toBeTruthy();
+    expect(fs.existsSync(ctx.plan.worktreePath)).toBe(false);
+  });
+
+  it('aborts a conflicted merge and keeps the worktree for a later retry', () => {
+    const ctx = setupDoneTask();
+    commitOnBranch(ctx.repoDir, 'develop', 'feature.txt', 'develop\n', 'develop change');
+    const developBefore = gitTip(ctx.repoDir, 'develop');
+
+    const preflight = preflightTaskDone({
+      project: ctx.project,
+      task: ctx.task,
+      liveSessions: new Set(),
+    });
+    expect(preflight.errors).toEqual([]);
+
+    const result = applyTaskDone({
+      workspace: ctx.workspace,
+      project: ctx.project,
+      task: ctx.task,
+      rows: preflight.rows,
+      push: false,
+      home: ctx.home,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.errors[0]).toContain('合并');
+    expect(ctx.plan.mergedAt).toBeUndefined();
+    expect(ctx.task.doneAt).toBeUndefined();
+    expect(fs.existsSync(ctx.plan.worktreePath)).toBe(true);
+    expect(gitBranch(ctx.repoDir)).toBe('main');
+    expect(gitTip(ctx.repoDir, 'develop')).toBe(developBefore);
+    expect(fs.existsSync(path.join(ctx.repoDir, '.git', 'MERGE_HEAD'))).toBe(false);
+    expect(
+      execFileSync('git', ['-C', ctx.repoDir, 'status', '--porcelain'], {
+        encoding: 'utf8',
+      }).trim(),
+    ).toBe('');
+  });
+
+  it('preflight blocks live sessions, dirty trees, legacy tasks and forbidden baselines', () => {
+    const ctx = setupDoneTask();
+    const input = { project: ctx.project, task: ctx.task };
+
+    const offline = preflightTaskDone({ ...input, liveSessions: null });
+    expect(offline.errors.join('')).toContain('iTerm');
+
+    const alive = preflightTaskDone({
+      ...input,
+      liveSessions: new Set(['u-live']),
+      agents: [makeAgent({ sessionUuid: 'u-live' })],
+    });
+    expect(alive.errors.join('')).toContain('存活 iTerm 分屏');
+
+    const dirtyFile = path.join(ctx.plan.worktreePath, 'dirty.txt');
+    fs.writeFileSync(dirtyFile, 'x');
+    expect(preflightTaskDone({ ...input, liveSessions: new Set() }).errors.join('')).toContain(
+      '未提交变更',
+    );
+    fs.rmSync(dirtyFile);
+
+    const mainDirty = path.join(ctx.repoDir, 'main-dirty.txt');
+    fs.writeFileSync(mainDirty, 'x');
+    expect(preflightTaskDone({ ...input, liveSessions: new Set() }).errors.join('')).toContain(
+      '主仓库有',
+    );
+    fs.rmSync(mainDirty);
+
+    const legacy = { ...ctx.task, repoPlans: undefined };
+    expect(
+      preflightTaskDone({
+        project: ctx.project,
+        task: legacy,
+        liveSessions: new Set(),
+      }).errors.join(''),
+    ).toContain('没有 worktree 记录');
+
+    const forbidden = {
+      ...ctx.task,
+      repoPlans: [{ ...ctx.plan, baselineBranch: 'main' }],
+    };
+    expect(
+      preflightTaskDone({
+        project: ctx.project,
+        task: forbidden,
+        liveSessions: new Set(),
+      }).errors.join(''),
+    ).toContain('基线分支不能使用 main');
+
+    const missingDir = {
+      ...ctx.task,
+      repoPlans: [{ ...ctx.plan, worktreePath: path.join(ctx.plan.worktreePath, 'nope') }],
+    };
+    expect(
+      preflightTaskDone({
+        project: ctx.project,
+        task: missingDir,
+        liveSessions: new Set(),
+      }).errors.join(''),
+    ).toContain('aw-worktrees');
+  });
+
+  it('stops at the first failing repo and resumes without repeating finished merges', () => {
+    const workspace = makeTempDir('aw-done-multi-ws-');
+    const home = makeTempDir('aw-done-multi-home-');
+    const apiDir = makeGitRepo('aw-done-multi-api-');
+    const webDir = makeGitRepo('aw-done-multi-web-');
+    for (const dir of [apiDir, webDir]) {
+      execFileSync('git', ['-C', dir, 'branch', 'develop'], { stdio: 'ignore' });
+    }
+    const apiRepo: RepoRecord = { ...makeRepo('api', apiDir), defaultBranch: 'develop' };
+    const webRepo: RepoRecord = {
+      ...makeRepo('web', webDir, 'frontend'),
+      defaultBranch: 'develop',
+    };
+    const apiPlan = buildRepoPlan(apiRepo, 'demo', '1.2.0', 'develop');
+    const webPlan = buildRepoPlan(webRepo, 'demo', '1.2.0', 'develop');
+    createWorktreesAtomically(
+      new Map([
+        ['api', apiRepo],
+        ['web', webRepo],
+      ]),
+      [apiPlan, webPlan],
+    );
+    commitFile(apiPlan.worktreePath, 'api.txt', 'api\n', 'api change');
+    commitFile(webPlan.worktreePath, 'web.txt', 'web\n', 'web change');
+    const webBase = gitTip(webDir, 'develop');
+    commitOnBranch(webDir, 'develop', 'web.txt', 'conflict\n', 'web develop change');
+
+    const task: ProjectRecord['tasks'][number] = {
+      version: '1.2.0',
+      description: 'x',
+      repos: ['api', 'web'],
+      createdAt: '',
+      repoPlans: [apiPlan, webPlan],
+    };
+    const project: ProjectRecord = {
+      schemaVersion: 2,
+      id: 'demo',
+      displayName: 'Demo',
+      description: '',
+      createdAt: '',
+      repos: [apiRepo, webRepo],
+      tasks: [task],
+    };
+    saveProjectRecord(workspace, project);
+
+    const firstPreflight = preflightTaskDone({ project, task, liveSessions: new Set() });
+    expect(firstPreflight.errors).toEqual([]);
+    const first = applyTaskDone({
+      workspace,
+      project,
+      task,
+      rows: firstPreflight.rows,
+      push: false,
+      home,
+    });
+    expect(first.ok).toBe(false);
+    expect(first.processedRepos).toBe(1);
+    expect(apiPlan.mergedAt).toBeTruthy();
+    expect(apiPlan.cleanedAt).toBeTruthy();
+    expect(webPlan.mergedAt).toBeUndefined();
+    expect(webPlan.cleanedAt).toBeUndefined();
+    expect(fs.existsSync(apiPlan.worktreePath)).toBe(false);
+    expect(fs.existsSync(webPlan.worktreePath)).toBe(true);
+    expect(task.doneAt).toBeUndefined();
+    const apiMergeCommit = apiPlan.mergeCommit;
+
+    // 修复 web 冲突后重跑：api 不重复 merge，web 继续完成
+    execFileSync('git', ['-C', webDir, 'branch', '-f', 'develop', webBase], { stdio: 'ignore' });
+    const secondPreflight = preflightTaskDone({ project, task, liveSessions: new Set() });
+    expect(secondPreflight.errors).toEqual([]);
+    expect(secondPreflight.rows).toHaveLength(2);
+    expect(secondPreflight.rows[0].alreadyMerged).toBe(true);
+    expect(secondPreflight.rows[1].alreadyMerged).toBe(false);
+    const second = applyTaskDone({
+      workspace,
+      project,
+      task,
+      rows: secondPreflight.rows,
+      push: false,
+      home,
+    });
+    expect(second.ok).toBe(true);
+    expect(second.processedRepos).toBe(2);
+    expect(apiPlan.mergeCommit).toBe(apiMergeCommit);
+    expect(webPlan.mergedAt).toBeTruthy();
+    expect(webPlan.cleanedAt).toBeTruthy();
+    expect(task.doneAt).toBeTruthy();
+    expect(fs.existsSync(webPlan.worktreePath)).toBe(false);
+    expect(localBranches(apiDir)).not.toContain('aw-version/1.2.0');
+    expect(localBranches(webDir)).not.toContain('aw-version/1.2.0');
+  });
+
+  it('can finish a task whose worktree was already cleaned by task clean', () => {
+    const ctx = setupDoneTask();
+    removeWorktreeKeepingBranch(ctx.repo, ctx.plan);
+    ctx.plan.cleanedAt = new Date().toISOString();
+    saveProjectRecord(ctx.workspace, ctx.project);
+
+    const preflight = preflightTaskDone({
+      project: ctx.project,
+      task: ctx.task,
+      liveSessions: new Set(),
+    });
+    expect(preflight.errors).toEqual([]);
+    const result = applyTaskDone({
+      workspace: ctx.workspace,
+      project: ctx.project,
+      task: ctx.task,
+      rows: preflight.rows,
+      push: false,
+      home: ctx.home,
+    });
+    expect(result.ok).toBe(true);
+    expect(localBranches(ctx.repoDir)).not.toContain('aw-version/1.2.0');
+    expect(localBranches(ctx.repoDir)).toContain('develop');
+    expect(ctx.task.doneAt).toBeTruthy();
+  });
+
+  it('mergeBranchNoFf reports an already merged branch without new commits', () => {
+    const repoDir = makeGitRepo('aw-merge-ancestor-');
+    execFileSync('git', ['-C', repoDir, 'branch', 'develop'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', repoDir, 'branch', 'aw-version/1.2.0'], { stdio: 'ignore' });
+    const tip = gitTip(repoDir, 'develop');
+    expect(mergeBranchNoFf(repoDir, 'develop', 'aw-version/1.2.0')).toEqual({
+      commit: tip,
+      alreadyMerged: true,
+    });
+    expect(gitTip(repoDir, 'develop')).toBe(tip);
   });
 });
 

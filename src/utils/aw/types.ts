@@ -32,6 +32,9 @@ export interface RepoPlan {
   worktreePath: string;
   createdAt: string;
   cleanedAt?: string;
+  mergedAt?: string;
+  mergeCommit?: string;
+  pushedAt?: string;
 }
 
 export interface TaskRecord {
@@ -39,6 +42,7 @@ export interface TaskRecord {
   description: string;
   repos: string[];
   createdAt: string;
+  doneAt?: string;
   /** v2 任务固定为每个仓库记录 worktree 计划；v1 旧任务没有该字段。 */
   repoPlans?: RepoPlan[];
 }

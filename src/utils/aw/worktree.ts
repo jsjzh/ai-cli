@@ -135,6 +135,22 @@ export function branchPickerChoices(
   });
 }
 
+export function isForbiddenBaselineBranch(branch: string): boolean {
+  return branch === 'main' || branch === 'master';
+}
+
+export function baselineBranchPickerChoices(
+  branches: string[],
+  preferred: string,
+  current = '',
+): { name: string; value: string; short: string }[] {
+  return branchPickerChoices(
+    branches.filter((branch) => !isForbiddenBaselineBranch(branch)),
+    preferred,
+    current,
+  );
+}
+
 export function listRegisteredWorktrees(repoPath: string): RegisteredWorktree[] {
   try {
     const result = git(repoPath, ['worktree', 'list', '--porcelain'], 5000);
@@ -167,6 +183,147 @@ export function listRegisteredWorktrees(repoPath: string): RegisteredWorktree[] 
 
 export function isWorktreeRegistered(repoPath: string, worktreePath: string): boolean {
   return listRegisteredWorktrees(repoPath).some((entry) => samePath(entry.path, worktreePath));
+}
+
+export function getHeadCommit(repoPath: string): string {
+  const result = git(repoPath, ['rev-parse', 'HEAD'], 5000);
+  if (result.status !== 0) throw gitFailure('读取 HEAD 失败', result);
+  return result.stdout.trim();
+}
+
+export function getBranchTip(repoPath: string, branch: string): string {
+  const result = git(repoPath, ['rev-parse', `refs/heads/${branch}`], 5000);
+  if (result.status !== 0) throw gitFailure(`读取分支 ${branch} 失败`, result);
+  return result.stdout.trim();
+}
+
+export function isBranchAncestor(repoPath: string, ancestor: string, descendant: string): boolean {
+  const result = git(repoPath, ['merge-base', '--is-ancestor', ancestor, descendant], 5000);
+  return result.status === 0;
+}
+
+export function hasInProgressGitOperation(repoPath: string): boolean {
+  const gitDirResult = git(repoPath, ['rev-parse', '--git-dir'], 5000);
+  if (gitDirResult.status !== 0) return false;
+  const rawGitDir = gitDirResult.stdout.trim();
+  if (!rawGitDir) return false;
+  const gitDir = path.isAbsolute(rawGitDir) ? rawGitDir : path.resolve(repoPath, rawGitDir);
+  return [
+    'MERGE_HEAD',
+    'CHERRY_PICK_HEAD',
+    'REVERT_HEAD',
+    'rebase-merge',
+    'rebase-apply',
+    'BISECT_LOG',
+  ].some((name) => fs.existsSync(path.join(gitDir, name)));
+}
+
+export interface BranchMergeResult {
+  commit: string;
+  alreadyMerged: boolean;
+}
+
+/** 将任务分支合入基线分支；冲突时 abort 并恢复主仓库原分支。 */
+export function mergeBranchNoFf(
+  repoPath: string,
+  baselineBranch: string,
+  taskBranch: string,
+): BranchMergeResult {
+  if (isBranchAncestor(repoPath, taskBranch, baselineBranch)) {
+    return { commit: getBranchTip(repoPath, baselineBranch), alreadyMerged: true };
+  }
+
+  const originalBranch = getCurrentBranch(repoPath);
+  const originalHead = originalBranch ? '' : getHeadCommit(repoPath);
+  let switched = false;
+  let result: BranchMergeResult | null = null;
+  let primaryError: unknown = null;
+
+  try {
+    if (originalBranch !== baselineBranch) {
+      const switchResult = git(repoPath, ['switch', baselineBranch], 15_000);
+      if (switchResult.status !== 0) {
+        throw gitFailure(`切换到基线分支 ${baselineBranch} 失败`, switchResult);
+      }
+      switched = true;
+    }
+
+    const mergeResult = git(repoPath, ['merge', '--no-ff', '--no-edit', taskBranch], 60_000);
+    if (mergeResult.status !== 0) {
+      if (hasInProgressGitOperation(repoPath)) {
+        git(repoPath, ['merge', '--abort'], 30_000);
+      }
+      throw gitFailure(`合并 ${taskBranch} 到 ${baselineBranch} 失败`, mergeResult);
+    }
+    result = { commit: getHeadCommit(repoPath), alreadyMerged: false };
+  } catch (error) {
+    primaryError = error;
+  }
+
+  let restoreError: string | null = null;
+  if (switched) {
+    const restoreResult = originalBranch
+      ? git(repoPath, ['switch', originalBranch], 15_000)
+      : git(repoPath, ['checkout', '--detach', originalHead], 15_000);
+    if (restoreResult.status !== 0) {
+      restoreError = gitFailure('恢复主仓库原分支失败', restoreResult).message;
+    }
+  }
+
+  if (primaryError) {
+    const message = getErrorMessage(primaryError);
+    throw new Error(restoreError ? `${message}；${restoreError}` : message, {
+      cause: primaryError,
+    });
+  }
+  if (restoreError) throw new Error(`合并已完成，但${restoreError}`);
+  if (!result) throw new Error('合并流程未返回结果');
+  return result;
+}
+
+export interface BranchPushResult {
+  remote: string;
+  branch: string;
+}
+
+function listRemotes(repoPath: string): string[] {
+  const result = git(repoPath, ['remote'], 5000);
+  if (result.status !== 0) return [];
+  return result.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function resolvePushRemote(repoPath: string, branch: string): string {
+  const remotes = listRemotes(repoPath);
+  if (remotes.length === 0) throw new Error('仓库未配置 remote，无法 push');
+  const configured = git(repoPath, ['config', '--get', `branch.${branch}.remote`], 5000);
+  const preferred = configured.status === 0 ? configured.stdout.trim() : '';
+  if (preferred && preferred !== '.' && remotes.includes(preferred)) return preferred;
+  if (remotes.includes('origin')) return 'origin';
+  if (remotes.length === 1) return remotes[0];
+  throw new Error(`仓库有多个 remote（${remotes.join(', ')}），且基线分支未配置上游`);
+}
+
+export function pushBranch(repoPath: string, branch: string): BranchPushResult {
+  const remote = resolvePushRemote(repoPath, branch);
+  const result = git(
+    repoPath,
+    ['push', remote, `refs/heads/${branch}:refs/heads/${branch}`],
+    120_000,
+  );
+  if (result.status !== 0) throw gitFailure(`推送基线分支 ${branch} 失败`, result);
+  return { remote, branch };
+}
+
+export function deleteLocalBranch(repoPath: string, branch: string): boolean {
+  if (!hasLocalBranch(repoPath, branch)) return false;
+  const usedBy = listRegisteredWorktrees(repoPath).find((entry) => entry.branch === branch);
+  if (usedBy) throw new Error(`分支 ${branch} 仍被 worktree 使用：${usedBy.path}`);
+  const result = git(repoPath, ['branch', '-D', branch], 15_000);
+  if (result.status !== 0) throw gitFailure(`删除任务分支 ${branch} 失败`, result);
+  return true;
 }
 
 export function buildRepoPlan(
@@ -202,6 +359,9 @@ export function validateWorktreePlan(
 
   const branch = taskBranchName(version);
   const branches = listLocalBranches(repoPath);
+  if (isForbiddenBaselineBranch(baselineBranch)) {
+    errors.push(`基线分支不能使用 ${baselineBranch}，请选择 stable、develop 等集成分支`);
+  }
   if (!branches.includes(baselineBranch)) {
     errors.push(`基线分支不存在：${baselineBranch}`);
   }

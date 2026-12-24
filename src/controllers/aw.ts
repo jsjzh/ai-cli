@@ -12,6 +12,7 @@ import status from '../services/aw/status';
 import stop from '../services/aw/stop';
 import taskAdd from '../services/aw/task-add';
 import taskClean from '../services/aw/task-clean';
+import taskDone from '../services/aw/task-done';
 import taskList from '../services/aw/task-list';
 import taskNew from '../services/aw/task-new';
 import taskOpen from '../services/aw/task-open';
@@ -25,7 +26,8 @@ export const AW_HELP = `Agent Workspace 任务编排（aw）:
   task list [--all]     列出在册 Agent 及其父子关系与状态
   task open [p/v]       重新拉起某个版本的 iTerm tab 分屏（--force 覆盖存活会话检查，--new 强制新会话）
   task add [p/v]        给已有版本追加仓库（先建 worktree，再并入或重建 main-top 布局）
-  task clean [p/v]      清理版本 worktree（保留本地分支与版本文档）
+  task done [p/v]       合并任务到基线、推送基线（可选）并清理 worktree/分支、注销 Agent
+  task clean [p/v]      救援命令：只清理 worktree（保留本地分支与版本文档）
   task wait [p/v]       阻塞等待子 Agent 结束（供主 Agent 调用；429 交由 watchdog）
   status [p | p/v]      查看项目与版本详情（worktree、Agent bind 与存活状态）
   start / stop          启动 / 停止 429 看护服务（launchd）
@@ -42,6 +44,7 @@ export const AW_HELP = `Agent Workspace 任务编排（aw）:
   cli aw project add
   cli aw task new
   cli aw task list
+  cli aw task done im-assistant/1.2.0
   cli aw task clean im-assistant/1.2.0
   cli aw status
   cli aw status im-assistant/1.2.0
@@ -65,7 +68,8 @@ const TASK_HELP = `aw task 子命令:
   list [--all]   列出在册 Agent、父子关系与状态
   open [p/v]     重新拉起版本分屏（已 bind 的 thread 用 codex resume；--force 覆盖存活检查）
   add [p/v]      给已有版本追加仓库（先建 worktree，再并入分屏）
-  clean [p/v]    清理版本 worktree（保留本地分支与版本文档）
+  done [p/v]     合并任务到基线、推送基线（可选）并清理 worktree/分支、注销 Agent
+  clean [p/v]    救援命令：只清理 worktree（保留本地分支与版本文档）
   wait [p/v]     阻塞等待子 Agent 结束（主 Agent 调用；--timeout 秒 --interval 秒）
 
 示例:
@@ -73,6 +77,7 @@ const TASK_HELP = `aw task 子命令:
   cli aw task list
   cli aw task open im-assistant/1.2.0 --force
   cli aw task add im-assistant/1.2.0
+  cli aw task done im-assistant/1.2.0
   cli aw task clean im-assistant/1.2.0
   cli aw task wait im-assistant/1.2.0 --timeout 1800
 `;
@@ -127,7 +132,8 @@ async function taskController(args: string[]): Promise<void> {
           { name: '2. list - 查看在册 Agent', value: 'list' },
           { name: '3. open - 重新拉起版本分屏', value: 'open' },
           { name: '4. add - 追加仓库', value: 'add' },
-          { name: '5. clean - 清理版本 worktree', value: 'clean' },
+          { name: '5. done - 合并并结束任务', value: 'done' },
+          { name: '6. clean - 仅清理 worktree（救援）', value: 'clean' },
         ],
       },
     ]);
@@ -149,6 +155,9 @@ async function taskController(args: string[]): Promise<void> {
       return;
     case 'add':
       await taskAdd(rest);
+      return;
+    case 'done':
+      await taskDone(rest);
       return;
     case 'clean':
       await taskClean(rest);
