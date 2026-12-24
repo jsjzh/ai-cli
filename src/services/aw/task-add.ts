@@ -26,6 +26,7 @@ import {
   getCurrentBranch,
   getWorktreeState,
   listLocalBranches,
+  pushBranch,
   rollbackWorktrees,
   validateWorktreePlan,
 } from '../../utils/aw/worktree';
@@ -187,11 +188,21 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
     );
     console.log(pc.dim(`    ${plan.worktreePath}`));
   }
+  const { pushNewBranches } = await inquirer.prompt([
+    {
+      type: 'confirm',
+      name: 'pushNewBranches',
+      message: '是否把新分支推送到远端？',
+      default: true,
+    },
+  ]);
   const { confirmed } = await inquirer.prompt([
     {
       type: 'confirm',
       name: 'confirmed',
-      message: '确认创建 worktree 并把仓库加入该版本？',
+      message: pushNewBranches
+        ? '确认创建 worktree、推送新分支并把仓库加入该版本？'
+        : '确认创建 worktree 并把仓库加入该版本（不推送新分支）？',
       default: true,
     },
   ]);
@@ -249,6 +260,20 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
     }
     process.exitCode = 1;
     return;
+  }
+
+  if (pushNewBranches) {
+    for (const plan of newPlans) {
+      const repo = repoById.get(plan.repoId)!;
+      try {
+        const pushed = pushBranch(repo.path, plan.branch);
+        console.log(pc.green(`✔ 已推送新分支 ${pushed.branch} → ${pushed.remote}`));
+      } catch (error) {
+        console.log(
+          pc.yellow(`⚠ 推送新分支失败（${plan.repoId}）：${getErrorMessage(error)}（可稍后手动 git push）`),
+        );
+      }
+    }
   }
 
   // 已有 main：在 main 所在 tab 里追加分屏
