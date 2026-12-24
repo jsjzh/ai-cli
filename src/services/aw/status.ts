@@ -1,5 +1,6 @@
 import Table from 'cli-table3';
 import pc from 'picocolors';
+import { reconcileBindings } from '../../utils/aw/bind-auto';
 import { liveSessionUuids } from '../../utils/aw/iterm';
 import { projectDir, projectRecordPath, versionDir } from '../../utils/aw/paths';
 import {
@@ -215,6 +216,12 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
 export default async function status(args: string[] = []): Promise<void> {
   const workspace = await requireWorkspace();
   const { positional } = parseArgs(args);
+  const bound = reconcileBindings({ workspace, liveSessions: liveSessionUuids() });
+  if (bound.length > 0) {
+    console.log(
+      pc.dim(`已自动补绑 ${bound.length} 个会话：${bound.map((item) => item.agentId).join(', ')}`),
+    );
+  }
   const raw = positional[0];
   if (!raw) {
     renderOverview(workspace);

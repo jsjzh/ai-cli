@@ -3,6 +3,7 @@ import path from 'path';
 import inquirer from 'inquirer';
 import pc from 'picocolors';
 import { agentIdFor, parseProjectEntries, syncProjectSectionsFile } from '../../utils/aw/agents';
+import { reconcileLaunched } from '../../utils/aw/bind-auto';
 import { liveSessionUuids } from '../../utils/aw/iterm';
 import { launchWithScript, newTabScriptFor, splitScriptFor } from '../../utils/aw/launch';
 import { versionDir } from '../../utils/aw/paths';
@@ -241,7 +242,20 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
       for (const plan of result.plans) {
         console.log(pc.dim(`  - ${plan.agentId}  session=${plan.sessionUuid}  cwd=${plan.cwd}`));
       }
-      console.log(pc.dim('旧 tab 的分屏不会自动关闭；新拉起的会话需要重新 bind。'));
+      console.log(pc.dim('旧 tab 的分屏不会自动关闭。'));
+      const { bound, unbound } = reconcileLaunched(
+        { workspace, liveSessions: liveSessionUuids() },
+        result.plans,
+      );
+      if (bound.length > 0) {
+        console.log(pc.green(`✔ 已自动绑定 ${bound.length} 个 Codex 会话`));
+        for (const item of bound) console.log(pc.dim(`  - ${item.agentId} → ${item.threadId}`));
+      }
+      if (unbound.length > 0) {
+        console.log(
+          pc.dim('新会话的 thread 落库后会自动补绑（cli aw task list / aw check 时核对）。'),
+        );
+      }
     } catch (error) {
       console.log(pc.red(`✖ 启动 iTerm 分屏失败：${getErrorMessage(error)}`));
       console.log(
@@ -268,7 +282,18 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
       console.log(
         pc.green(`✔ 已并入 ${result.plans[0].agentId}  session=${result.plans[0].sessionUuid}`),
       );
-      console.log(pc.dim(`  请在该 Codex 会话里执行：cli aw bind --id ${result.plans[0].agentId}`));
+      const { bound, unbound } = reconcileLaunched(
+        { workspace, liveSessions: liveSessionUuids() },
+        result.plans,
+      );
+      if (bound.length > 0) {
+        console.log(pc.green(`✔ 已自动绑定 ${bound[0].agentId} → ${bound[0].threadId}`));
+      }
+      if (unbound.length > 0) {
+        console.log(
+          pc.dim('  新会话的 thread 落库后会自动补绑（cli aw task list / aw check 时核对）。'),
+        );
+      }
     }
   } catch (error) {
     console.log(pc.red(`✖ 启动 iTerm 分屏失败：${getErrorMessage(error)}`));

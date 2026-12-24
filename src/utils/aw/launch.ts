@@ -151,6 +151,8 @@ function registerPlan(plan: LaunchPlan): void {
     sessionUuid: plan.sessionUuid ?? '',
     tty: plan.tty ?? '',
     threadId: plan.threadId,
+    // 新会话启动后还没有 threadId，记录补绑起点，避免误绑同 cwd 的历史 thread。
+    bindAfter: plan.threadId ? 0 : Math.floor(Date.now() / 1000),
     branch: gitBranch(plan.cwd),
     registeredAt: 0,
     updatedAt: 0,

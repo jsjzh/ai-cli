@@ -1,6 +1,7 @@
 import pc from 'picocolors';
 import { getErrorMessage } from '../../utils/exec';
-import { listItermSessions } from '../../utils/aw/iterm';
+import { hasUnboundAgents, reconcileBindings } from '../../utils/aw/bind-auto';
+import { listItermSessions, liveSessionUuids } from '../../utils/aw/iterm';
 import { isWatchdogLoaded } from '../../utils/aw/launchd';
 import { sleep } from '../../utils/aw/launch';
 import { loadProjectRecord, loadRegistry, loadWatchdogConfig } from '../../utils/aw/store';
@@ -116,6 +117,16 @@ export default async function taskWait(args: string[] = []): Promise<void> {
     timeoutSeconds > 0 ? startedAt + timeoutSeconds * 1000 : Number.POSITIVE_INFINITY;
 
   for (;;) {
+    if (hasUnboundAgents()) {
+      const bound = reconcileBindings({ workspace, liveSessions: liveSessionUuids() });
+      if (bound.length > 0) {
+        console.log(
+          pc.dim(
+            `已自动补绑 ${bound.length} 个会话：${bound.map((item) => item.agentId).join(', ')}`,
+          ),
+        );
+      }
+    }
     const agents = selectWaitAgents(Object.values(loadRegistry().agents), target);
     if (agents.length === 0) {
       console.log(pc.yellow('当前没有已登记的子 Agent，停止等待。'));

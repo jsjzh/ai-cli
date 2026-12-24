@@ -13,10 +13,17 @@ import {
 import { buildDoctorReport } from '../src/utils/aw/doctor';
 import { createSplitScript, createTabScript, paneLayoutBody } from '../src/utils/aw/iterm';
 import { buildPlist } from '../src/utils/aw/launchd';
-import { summarizeRollout } from '../src/utils/aw/rollout';
+import { reconcileBindings } from '../src/utils/aw/bind-auto';
+import { findThreadByCwd, summarizeRollout } from '../src/utils/aw/rollout';
 import { classifyScreen } from '../src/utils/aw/screen';
 import { shellQuote } from '../src/utils/aw/shell';
-import { loadProjectRecord, saveProjectRecord } from '../src/utils/aw/store';
+import { registryPath } from '../src/utils/aw/paths';
+import {
+  loadProjectRecord,
+  loadRegistry,
+  saveProjectRecord,
+  writeJsonFile,
+} from '../src/utils/aw/store';
 import { filterLaunchSections } from '../src/utils/aw/task';
 import {
   bootstrapVersionDir,
@@ -1095,5 +1102,152 @@ describe('aw task wait helpers', () => {
     });
     expect(decideWait(['aborted_other'], true)).toEqual({ done: true, reason: 'attention' });
     expect(decideWait([], true)).toEqual({ done: true, reason: 'all_completed' });
+  });
+});
+
+describe('aw auto bind by cwd', () => {
+  const THREAD_A = '01a2a252-d07c-77f1-af03-8355b24084b8';
+
+  it('finds the newest usable thread for a cwd', () => {
+    const codexHome = makeTempDir('aw-codex-');
+    const db = path.join(codexHome, 'state_5.sqlite');
+    const sql = [
+      "create table threads (id text primary key, cwd text not null, created_at integer not null, updated_at integer not null, archived integer not null default 0, source text not null default 'vscode');",
+      "insert into threads values ('aaaaaaaa-1111-1111-1111-111111111111', '/w/a', 1000, 1000, 0, 'vscode');",
+      "insert into threads values ('bbbbbbbb-1111-1111-1111-111111111111', '/w/a', 4000, 4000, 0, 'vscode');",
+      "insert into threads values ('cccccccc-1111-1111-1111-111111111111', '/w/a', 5000, 5000, 0, '{\"subagent\":{\"thread_spawn\":{}}}');",
+      "insert into threads values ('dddddddd-1111-1111-1111-111111111111', '/w/a', 6000, 6000, 1, 'vscode');",
+      "insert into threads values ('eeeeeeee-1111-1111-1111-111111111111', '/w/b', 7000, 7000, 0, 'vscode');",
+    ].join('\n');
+    execFileSync('sqlite3', [db], { input: sql });
+
+    expect(findThreadByCwd('/w/a', { codexHome, minCreatedAt: 2000 })).toBe(
+      'bbbbbbbb-1111-1111-1111-111111111111',
+    );
+    expect(findThreadByCwd('/w/a', { codexHome, minCreatedAt: 4500 })).toBeNull();
+    expect(findThreadByCwd('/w/missing', { codexHome })).toBeNull();
+  });
+
+  it('binds an unbound agent and writes the version AGENTS.md', () => {
+    const home = makeTempDir('aw-home-');
+    const workspace = makeTempDir('aw-ws-');
+    const cwd = makeTempDir('aw-worktree-');
+    const versionPath = path.join(workspace, 'projects', 'demo', 'versions', '1.0.0');
+    fs.mkdirSync(versionPath, { recursive: true });
+    const agentsFile = path.join(versionPath, 'AGENTS.md');
+    fs.writeFileSync(
+      agentsFile,
+      [
+        '# demo 1.0.0 协作约定',
+        '',
+        '## 项目',
+        '',
+        '### 前端（web-demo）',
+        '',
+        '1. 项目目录：/tmp/demo',
+        '2. codex cli session: TODO',
+        '3. iTerm2 session UUID: TODO',
+        '',
+      ].join('\n'),
+    );
+    writeJsonFile(registryPath(home), {
+      version: 1,
+      agents: {
+        'demo-1.0.0-web-demo': {
+          agentId: 'demo-1.0.0-web-demo',
+          project: 'demo',
+          version: '1.0.0',
+          repoId: 'web-demo',
+          role: 'frontend',
+          cwd,
+          parentId: null,
+          sessionUuid: 'S1',
+          tty: 'ttys001',
+          threadId: '',
+          branch: 'aw-version/1.0.0',
+          bindAfter: 5000,
+          registeredAt: 4000,
+          updatedAt: 0,
+        },
+      },
+    });
+
+    const mins: number[] = [];
+    const bound = reconcileBindings({
+      workspace,
+      home,
+      liveSessions: new Set(['S1']),
+      findThreadByCwd: (lookupCwd, minCreatedAt) => {
+        mins.push(minCreatedAt);
+        return lookupCwd === cwd ? THREAD_A : null;
+      },
+    });
+
+    expect(mins).toEqual([4995]);
+    expect(bound).toEqual([{ agentId: 'demo-1.0.0-web-demo', threadId: THREAD_A }]);
+    const registry = loadRegistry(home);
+    expect(registry.agents['demo-1.0.0-web-demo'].threadId).toBe(THREAD_A);
+    expect(registry.agents['demo-1.0.0-web-demo'].bindAfter).toBe(0);
+    expect(fs.readFileSync(agentsFile, 'utf8')).toContain(`codex cli session: ${THREAD_A}`);
+  });
+
+  it('skips used threads, dead sessions and bound agents', () => {
+    const home = makeTempDir('aw-home-');
+    const liveCwd = makeTempDir('aw-worktree-live-');
+    const deadCwd = makeTempDir('aw-worktree-dead-');
+    const boundCwd = makeTempDir('aw-worktree-bound-');
+    const base = {
+      project: 'demo',
+      version: '1.0.0',
+      repoId: 'web-demo',
+      role: 'frontend' as const,
+      parentId: null,
+      tty: 'ttys001',
+      branch: 'aw-version/1.0.0',
+      registeredAt: 4000,
+      updatedAt: 0,
+    };
+    writeJsonFile(registryPath(home), {
+      version: 1,
+      agents: {
+        taken: {
+          ...base,
+          agentId: 'taken',
+          cwd: boundCwd,
+          sessionUuid: 'S-bound',
+          threadId: THREAD_A,
+        },
+        live: {
+          ...base,
+          agentId: 'live',
+          cwd: liveCwd,
+          sessionUuid: 'S-live',
+          threadId: '',
+        },
+        dead: {
+          ...base,
+          agentId: 'dead',
+          cwd: deadCwd,
+          sessionUuid: 'S-dead',
+          threadId: '',
+        },
+      },
+    });
+
+    const lookedUp: string[] = [];
+    const bound = reconcileBindings({
+      home,
+      liveSessions: new Set(['S-bound', 'S-live']),
+      findThreadByCwd: (lookupCwd) => {
+        lookedUp.push(lookupCwd);
+        // 两个未绑定会话都命中已被占用的 thread，必须拒绝
+        return THREAD_A;
+      },
+    });
+
+    expect(lookedUp).toEqual([liveCwd]);
+    expect(bound).toEqual([]);
+    expect(loadRegistry(home).agents.live.threadId).toBe('');
+    expect(loadRegistry(home).agents.dead.threadId).toBe('');
   });
 });

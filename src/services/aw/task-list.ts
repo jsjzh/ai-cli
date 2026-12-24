@@ -1,7 +1,9 @@
 import Table from 'cli-table3';
 import pc from 'picocolors';
 import { AGENT_ROLE_LABELS } from '../../utils/aw/types';
+import { reconcileBindings } from '../../utils/aw/bind-auto';
 import { liveSessionUuids } from '../../utils/aw/iterm';
+import { getConfiguredWorkspace } from '../../utils/aw/paths';
 import { loadRegistry, loadState } from '../../utils/aw/store';
 import { parseArgs } from '../../utils/aw/workspace';
 
@@ -14,9 +16,15 @@ function formatTime(seconds?: number): string {
 export default async function taskList(args: string[] = []): Promise<void> {
   const { flags } = parseArgs(args);
   const includeGone = Boolean(flags.all);
+  const live = liveSessionUuids();
+  const bound = reconcileBindings({ workspace: getConfiguredWorkspace(), liveSessions: live });
+  if (bound.length > 0) {
+    console.log(
+      pc.dim(`已自动补绑 ${bound.length} 个会话：${bound.map((item) => item.agentId).join(', ')}`),
+    );
+  }
   const registry = loadRegistry();
   const state = loadState();
-  const live = liveSessionUuids();
 
   const rows = Object.values(registry.agents)
     .sort((a, b) => a.agentId.localeCompare(b.agentId))

@@ -3,6 +3,8 @@ import path from 'path';
 import inquirer from 'inquirer';
 import pc from 'picocolors';
 import { syncProjectSectionsFile } from '../../utils/aw/agents';
+import { reconcileLaunched } from '../../utils/aw/bind-auto';
+import { liveSessionUuids } from '../../utils/aw/iterm';
 import { isWatchdogLoaded } from '../../utils/aw/launchd';
 import { launchWithScript, newTabScriptFor } from '../../utils/aw/launch';
 import { versionDir } from '../../utils/aw/paths';
@@ -235,9 +237,20 @@ export default async function taskNew(): Promise<void> {
         pc.yellow(`⚠ 以下分屏未在超时时间内检测到 codex 进程：${result.pending.join(', ')}`),
       );
     }
-    console.log(pc.cyan('\n请在每个 Codex 会话里执行一次：'));
-    for (const plan of result.plans) {
-      console.log(`  cli aw bind --id ${plan.agentId}`);
+    const { bound, unbound } = reconcileLaunched(
+      { workspace, liveSessions: liveSessionUuids() },
+      result.plans,
+    );
+    if (bound.length > 0) {
+      console.log(pc.green(`✔ 已自动绑定 ${bound.length} 个 Codex 会话`));
+      for (const item of bound) console.log(pc.dim(`  - ${item.agentId} → ${item.threadId}`));
+    }
+    if (unbound.length > 0) {
+      console.log(
+        pc.dim(
+          '\n新会话的 thread 落库后会自动补绑（执行 cli aw task list / aw check 时核对）；也可在对应 Codex 里执行 cli aw bind 作为兜底。',
+        ),
+      );
     }
     if (!isWatchdogLoaded()) {
       console.log(pc.dim('\n看护服务尚未启动，需要 429 自动续跑时执行：cli aw start'));

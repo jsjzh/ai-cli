@@ -65,6 +65,8 @@ export interface AgentRecord {
   tty: string;
   threadId: string;
   branch: string;
+  /** 未绑定会话的起始时间（Unix 秒）；自动补绑只接受此后创建的 thread。 */
+  bindAfter?: number;
   paused?: boolean;
   registeredAt: number;
   updatedAt: number;

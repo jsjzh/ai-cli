@@ -38,6 +38,43 @@ function findRolloutByGlob(threadId: string, codexHome: string): string | null {
   return walk(root);
 }
 
+function sqlLiteral(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+export interface FindThreadByCwdOptions {
+  /** 只接受不早于该时间（Unix 秒）创建的 thread；用于排除同一 cwd 的历史会话。 */
+  minCreatedAt?: number;
+  codexHome?: string;
+}
+
+/**
+ * 按工作目录反查最新的 Codex thread。
+ * aw 拉起的分屏 cwd 按 project/version/repo 唯一，启动后没执行 bind 时可以据此自动补绑。
+ */
+export function findThreadByCwd(cwd: string, options: FindThreadByCwdOptions = {}): string | null {
+  if (!cwd) return null;
+  const codexHome = options.codexHome ?? codexHomeDir();
+  const db = path.join(codexHome, 'state_5.sqlite');
+  if (!fs.existsSync(db)) return null;
+  const minCreatedAt = Math.max(0, Math.floor(options.minCreatedAt ?? 0));
+  // source 以 {"subagent" 开头的是 Codex 内部派生的子线程，不是 aw 的会话，排除。
+  const sql =
+    `select id from threads ` +
+    `where cwd = ${sqlLiteral(cwd)} ` +
+    `and archived = 0 ` +
+    `and created_at >= ${minCreatedAt} ` +
+    `and source not like '{"subagent%' ` +
+    `order by created_at desc, updated_at desc limit 1;`;
+  try {
+    const result = run('sqlite3', ['-readonly', db, sql], { timeout: 3000 });
+    const found = result.stdout.split('\n')[0]?.trim() ?? '';
+    return result.status === 0 && THREAD_ID_RE.test(found) ? found : null;
+  } catch {
+    return null;
+  }
+}
+
 export function findRollout(threadId: string, codexHome: string = codexHomeDir()): string | null {
   if (!threadId || !THREAD_ID_RE.test(threadId)) return null;
 

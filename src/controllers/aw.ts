@@ -34,8 +34,8 @@ export const AW_HELP = `Agent Workspace 任务编排（aw）:
 
 内部命令（由工具/会话自动调用）:
   pane                  记录当前 iTerm2 session UUID 与 tty
-  bind                  绑定当前 Codex thread 到 agent
-  check [--dry-run]     巡检在册 Agent（launchd 定时调用）
+  bind                  手动绑定当前 Codex thread 到 agent（新会话通常已自动补绑，作为兜底）
+  check [--dry-run]     巡检在册 Agent（launchd 定时调用；巡检前会按 cwd 自动补绑）
 
 示例:
   cli aw project init

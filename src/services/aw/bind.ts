@@ -94,6 +94,7 @@ export default async function bind(args: string[] = []): Promise<void> {
     sessionUuid: pane.sessionUuid,
     tty: matches[0].tty || pane.tty,
     threadId,
+    bindAfter: 0,
     branch: gitBranch(cwd),
     registeredAt: 0,
     updatedAt: 0,
