@@ -9,9 +9,10 @@ import {
   sendText,
 } from './iterm';
 import { deletePane, loadPane, upsertAgent } from './store';
+import { findRuntime, normalizeRuntimeId, requireRuntime } from './runtimes';
 import { shellQuote } from './shell';
 import { AgentRole } from './types';
-import { findTuiPid, psTable } from './watchdog';
+import { psTable } from './watchdog';
 
 export interface LaunchPlan {
   agentId: string;
@@ -21,6 +22,7 @@ export interface LaunchPlan {
   role: AgentRole;
   cwd: string;
   parentId: string | null;
+  runtime: string;
   threadId: string;
   versionDir: string;
   command: string;
@@ -50,19 +52,25 @@ export function buildPlan(options: {
   role: AgentRole;
   cwd: string;
   parentId: string | null;
+  runtime?: string;
   threadId: string;
   versionDir: string;
 }): LaunchPlan {
   const agentId = agentIdFor(options.project, options.version, options.role, options.repoId);
+  const runtimeId = normalizeRuntimeId(options.runtime);
+  const adapter = requireRuntime(runtimeId);
   const paneParts = [
     'cli aw pane',
     `--id ${shellQuote(agentId)}`,
     `--project ${shellQuote(options.project)}`,
     `--version ${shellQuote(options.version)}`,
     `--role ${shellQuote(options.role)}`,
+    `--runtime ${shellQuote(runtimeId)}`,
   ];
   if (options.repoId) paneParts.push(`--repo ${shellQuote(options.repoId)}`);
-  const codexCmd = options.threadId ? `codex resume ${shellQuote(options.threadId)}` : 'codex';
+  // AW_AGENT_ID 要 export 到当前 shell，runtime 及其子进程才能读到（task wait / watchdog 识别当前 Agent）。
+  const envPart = `export AW_AGENT_ID=${shellQuote(agentId)}`;
+  const runtimeCmd = adapter.launchCommand(options.threadId);
   return {
     agentId,
     project: options.project,
@@ -71,9 +79,10 @@ export function buildPlan(options: {
     role: options.role,
     cwd: options.cwd,
     parentId: options.role === 'main' ? null : options.parentId,
+    runtime: runtimeId,
     threadId: options.threadId,
     versionDir: options.versionDir,
-    command: `cd ${shellQuote(options.cwd)} && ${paneParts.join(' ')} && ${codexCmd}`,
+    command: `cd ${shellQuote(options.cwd)} && ${envPart} && ${paneParts.join(' ')} && ${runtimeCmd}`,
   };
 }
 
@@ -120,13 +129,18 @@ export async function sendCommandVerified(
   return false;
 }
 
-async function waitForCodex(plans: LaunchPlan[], timeoutSeconds = 20): Promise<string[]> {
+async function waitForRuntime(plans: LaunchPlan[], timeoutSeconds = 20): Promise<string[]> {
   const pending = new Map(plans.map((p) => [p.agentId, p]));
   const deadline = Date.now() + timeoutSeconds * 1000;
   while (pending.size > 0 && Date.now() < deadline) {
     const table = psTable();
     for (const [agentId, plan] of [...pending.entries()]) {
-      const { pid } = findTuiPid({ tty: plan.tty, threadId: '' }, table);
+      const adapter = findRuntime(plan.runtime);
+      if (!adapter) {
+        pending.delete(agentId);
+        continue;
+      }
+      const { pid } = adapter.findPid({ tty: plan.tty, threadId: '' }, table);
       if (pid) pending.delete(agentId);
     }
     if (pending.size > 0) await sleep(500);
@@ -148,6 +162,7 @@ function registerPlan(plan: LaunchPlan): void {
     role: plan.role,
     cwd: plan.cwd,
     parentId: plan.parentId,
+    runtime: plan.runtime,
     sessionUuid: plan.sessionUuid ?? '',
     tty: plan.tty ?? '',
     threadId: plan.threadId,
@@ -188,7 +203,7 @@ export async function launchWithScript(plans: LaunchPlan[], script: string): Pro
     registerPlan(plan);
   }
 
-  const pending = await waitForCodex(plans);
+  const pending = await waitForRuntime(plans);
   return { plans, pending };
 }
 

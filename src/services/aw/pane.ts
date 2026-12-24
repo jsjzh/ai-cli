@@ -1,6 +1,7 @@
 import { run } from '../../utils/exec';
 import { currentItermSessionUuid } from '../../utils/aw/iterm';
 import { savePane } from '../../utils/aw/store';
+import { normalizeRuntimeId } from '../../utils/aw/runtimes';
 import { AgentRole, PaneRecord } from '../../utils/aw/types';
 import { parseArgs } from '../../utils/aw/workspace';
 
@@ -39,6 +40,7 @@ export default async function pane(args: string[] = []): Promise<void> {
     version: typeof flags.version === 'string' ? flags.version : '',
     repoId: typeof flags.repo === 'string' ? flags.repo : '',
     role,
+    runtime: normalizeRuntimeId(typeof flags.runtime === 'string' ? flags.runtime : ''),
     sessionUuid: uuid,
     tty,
     cwd: process.cwd(),

@@ -23,7 +23,7 @@ export const AW_HELP = `Agent Workspace 任务编排（aw）:
   project init          新建项目（短名 + 描述，从内置模板复制 project 骨架）
   project list [--json]           列出已有项目及其登记仓库
   project add                     给项目登记一个仓库（路径 / 角色 / 默认分支）
-  task new                        选项目 → 输入版本号 → 选仓库与基线分支 → 写目标，创建 worktree 并拉起 iTerm tab 分屏
+  task new                        选项目 → 输入版本号 → 选仓库与基线分支 → 写目标 → 选主/子 Agent runtime（可逐仓库覆盖），创建 worktree 并拉起 iTerm tab 分屏
   task list [--all] [--json]      列出在册 Agent 及其父子关系与状态
   task open [p/v]                 重新拉起某个版本的 iTerm tab 分屏（固定 main-top；旧任务补齐主 Agent；--force / --new）
   task add [p/v]                  给已有版本追加仓库（先建 worktree，再在存活主 Agent 所在 tab 追加分屏）
@@ -37,8 +37,8 @@ export const AW_HELP = `Agent Workspace 任务编排（aw）:
 
 内部命令（由工具/会话自动调用）:
   pane                  记录当前 iTerm2 session UUID 与 tty
-  bind                  手动绑定当前 Codex thread 到 agent（新会话通常已自动补绑，作为兜底）
-  bind-watch            后台轮询补绑新会话的 Codex thread（task new / open / add 拉起后自动启动）
+  bind                  手动绑定当前 Agent 会话到 agent（新会话通常已自动补绑，作为兜底；Codex 为 thread）
+  bind-watch            后台轮询补绑新会话的会话 ID（task new / open / add 拉起后自动启动）
   check [--dry-run] [--json]   巡检在册 Agent（launchd 定时调用；巡检前会按 cwd 自动补绑）
 
 只读命令加 --json 输出稳定 JSON（schemaVersion: 1，时间用 ISO-8601），供 Agent 解析；默认人类输出不变:
@@ -75,9 +75,9 @@ const PROJECT_HELP = `aw project 子命令:
 `;
 
 const TASK_HELP = `aw task 子命令:
-  new                     新建版本：选项目 → 版本号 → 仓库与基线分支 → 目标；创建 worktree 并拉起分屏
+  new                     新建版本：选项目 → 版本号 → 仓库与基线分支 → 目标 → 主/子 Agent runtime（可逐仓库覆盖）；创建 worktree 并拉起分屏
   list [--all] [--json]   列出在册 Agent、父子关系与状态（--json 输出稳定 JSON）
-  open [p/v]              重新拉起版本分屏（固定 main-top；旧任务自动补齐主 Agent；已 bind 的 thread 用 codex resume）
+  open [p/v]              重新拉起版本分屏（固定 main-top；旧任务自动补齐主 Agent；已 bind 的按保存的 runtime 恢复会话）
   add [p/v]               给已有版本追加仓库（先建 worktree，再并入分屏）
   done [p/v]              合并任务到基线、推送基线（可选）并清理 worktree/分支、注销 Agent；自动提交 workspace 文档（仅本地，不 push）
   clean [p/v]             救援命令：只清理 worktree（保留本地分支与版本文档）

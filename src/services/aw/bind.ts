@@ -4,6 +4,7 @@ import { agentIdFor, updateAgentsThread } from '../../utils/aw/agents';
 import { listItermSessions } from '../../utils/aw/iterm';
 import { gitBranch } from '../../utils/aw/launch';
 import { expandHome, getConfiguredWorkspace, versionDir } from '../../utils/aw/paths';
+import { normalizeRuntimeId, requireRuntime } from '../../utils/aw/runtimes';
 import {
   listPanes,
   loadPane,
@@ -23,18 +24,6 @@ function resolvePane(agentId: string | undefined): PaneRecord | null {
 
 export default async function bind(args: string[] = []): Promise<void> {
   const { flags } = parseArgs(args);
-  const threadId =
-    (typeof flags['thread-id'] === 'string' ? flags['thread-id'] : '') ||
-    process.env.CODEX_THREAD_ID ||
-    '';
-  if (!threadId) {
-    console.error(
-      'ERROR: 找不到 CODEX_THREAD_ID；请在 Codex 会话内执行 cli aw bind，或传 --thread-id。',
-    );
-    process.exitCode = 2;
-    return;
-  }
-
   const pane = resolvePane(typeof flags.id === 'string' ? flags.id : undefined);
   if (!pane) {
     console.error(
@@ -43,6 +32,22 @@ export default async function bind(args: string[] = []): Promise<void> {
     for (const p of listPanes()) {
       console.error(`  - ${p.agentId}（cwd=${p.cwd}）`);
     }
+    process.exitCode = 2;
+    return;
+  }
+
+  const runtimeId = normalizeRuntimeId(
+    typeof flags.runtime === 'string' ? flags.runtime : pane.runtime,
+  );
+  const adapter = requireRuntime(runtimeId);
+  const threadId =
+    (typeof flags['session-id'] === 'string' ? flags['session-id'] : '') ||
+    (typeof flags['thread-id'] === 'string' ? flags['thread-id'] : '') ||
+    adapter.sessionIdFromEnv(process.env);
+  if (!threadId) {
+    console.error(
+      `ERROR: 找不到 ${adapter.label} 会话 ID（${adapter.sessionEnvVar}）；请在 ${adapter.label} 会话内执行 cli aw bind，或传 --session-id / --thread-id。`,
+    );
     process.exitCode = 2;
     return;
   }
@@ -93,6 +98,7 @@ export default async function bind(args: string[] = []): Promise<void> {
     parentId,
     sessionUuid: pane.sessionUuid,
     tty: matches[0].tty || pane.tty,
+    runtime: runtimeId,
     threadId,
     bindAfter: 0,
     branch: gitBranch(cwd),
@@ -102,7 +108,7 @@ export default async function bind(args: string[] = []): Promise<void> {
 
   if (workspace && pane.project && pane.version) {
     const dir = versionDir(workspace, pane.project, pane.version);
-    if (fs.existsSync(dir) && updateAgentsThread(dir, role, repoId, threadId)) {
+    if (fs.existsSync(dir) && updateAgentsThread(dir, role, repoId, threadId, runtimeId)) {
       logEvent('agents_thread_updated', { agentId: pane.agentId, threadId });
     }
   }

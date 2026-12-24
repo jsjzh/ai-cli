@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { expandHome } from './paths';
+import { DEFAULT_RUNTIME, normalizeRuntimeId } from './runtimes';
 import { AgentRole } from './types';
 
 export const ROLE_LABELS: Record<AgentRole, string> = {
@@ -27,6 +28,7 @@ export interface ProjectEntry {
   repoId: string;
   title: string;
   cwd: string;
+  runtime: string;
   threadId: string;
   sessionUuid: string;
 }
@@ -35,6 +37,7 @@ export interface SectionEntry {
   role: AgentRole;
   repoId?: string;
   cwd?: string;
+  runtime?: string;
   threadId?: string;
   sessionUuid?: string;
 }
@@ -111,7 +114,15 @@ export function parseProjectEntries(text: string): Record<string, ProjectEntry> 
     const key = repoId || role;
     const cwdRaw = grabField(block.body, /项目目录[：:]\s*(.+)$/m);
     const cwd = cwdRaw && !cwdRaw.includes('<') ? expandHome(cwdRaw) : '';
-    const threadRaw = grabField(block.body, /codex cli session[：:]\s*(.+)$/m);
+    // 兼容旧字段 `codex cli session`、通用 `<runtime> session` 与模板占位 `session`。
+    const sessionMatch = /^\s*\d+\.\s*(?:(codex cli|[A-Za-z0-9_-]+) )?session[：:]\s*(.+)$/m.exec(
+      block.body,
+    );
+    const runtimePrefix = sessionMatch?.[1];
+    const runtime = normalizeRuntimeId(
+      runtimePrefix === 'codex cli' ? DEFAULT_RUNTIME : runtimePrefix,
+    );
+    const threadRaw = (sessionMatch?.[2] ?? '').trim();
     const uuidRaw = grabField(block.body, /iTerm2? session UUID[：:]\s*(.+)$/m);
     const validThread =
       threadRaw && threadRaw.toUpperCase() !== 'TODO' && !threadRaw.includes('<')
@@ -124,11 +135,17 @@ export function parseProjectEntries(text: string): Record<string, ProjectEntry> 
       repoId,
       title: block.title,
       cwd,
+      runtime,
       threadId: validThread,
       sessionUuid: validUuid,
     };
   }
   return result;
+}
+
+function sessionFieldLabel(runtime?: string): string {
+  const id = normalizeRuntimeId(runtime);
+  return id === DEFAULT_RUNTIME ? 'codex cli session' : `${id} session`;
 }
 
 export function renderProjectSection(entry: SectionEntry, threadId = '', sessionUuid = ''): string {
@@ -140,7 +157,7 @@ export function renderProjectSection(entry: SectionEntry, threadId = '', session
     `### ${title}`,
     '',
     `1. 项目目录：${entry.cwd ?? ''}`,
-    `2. codex cli session: ${threadId || entry.threadId || 'TODO'}`,
+    `2. ${sessionFieldLabel(entry.runtime)}: ${threadId || entry.threadId || 'TODO'}`,
     `3. iTerm2 session UUID: ${sessionUuid || entry.sessionUuid || 'TODO'}`,
   ];
   if (role !== 'main') {
@@ -180,6 +197,18 @@ function ensureRepoPolicyFields(body: string): string {
     next = `${next.trimEnd()}\n4. 改完代码自动 commit push：是`;
   }
   return renumberNumberedLines(next);
+}
+
+function setSessionField(body: string, runtime: string | undefined, sessionId: string): string {
+  const lines = body.split('\n');
+  const pattern = /^(\s*\d+\.\s*)(?:(?:codex cli|[A-Za-z0-9_-]+) )?session[：:]\s*.*$/;
+  for (let i = 0; i < lines.length; i++) {
+    if (pattern.test(lines[i])) {
+      lines[i] = lines[i].replace(pattern, `$1${sessionFieldLabel(runtime)}: ${sessionId}`);
+      return lines.join('\n');
+    }
+  }
+  return body;
 }
 
 function setBlockField(body: string, label: string, value: string): string {
@@ -232,7 +261,7 @@ export function syncProjectSections(
     let body = block.body;
     if (entry.cwd) body = setBlockField(body, '项目目录', `项目目录：${entry.cwd}`);
     if (entry.threadId) {
-      body = setBlockField(body, 'codex cli session', `codex cli session: ${entry.threadId}`);
+      body = setSessionField(body, entry.runtime, entry.threadId);
     }
     if (entry.sessionUuid) {
       body = setBlockField(
@@ -292,11 +321,12 @@ export function updateAgentsThread(
   role: AgentRole,
   repoId: string,
   threadId: string,
+  runtime?: string,
 ): boolean {
   const file = path.join(versionDir, 'AGENTS.md');
   if (!fs.existsSync(file)) return false;
   try {
-    syncProjectSectionsFile(file, [{ role, repoId, threadId }]);
+    syncProjectSectionsFile(file, [{ role, repoId, threadId, runtime }]);
     return true;
   } catch {
     return false;

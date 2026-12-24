@@ -26,10 +26,14 @@ export function repoJson(repo: RepoRecord) {
 }
 
 export function taskSummaryJson(task: TaskRecord) {
+  const mainRuntime = (task.mainRuntime ?? '').trim() || 'codex';
+  const subRuntime = (task.subRuntime ?? '').trim() || mainRuntime;
   return {
     version: task.version,
     description: task.description,
     repos: [...task.repos],
+    mainRuntime,
+    subRuntime,
     createdAt: task.createdAt || null,
     doneAt: task.doneAt ?? null,
     status: task.doneAt ? 'completed' : 'in_progress',

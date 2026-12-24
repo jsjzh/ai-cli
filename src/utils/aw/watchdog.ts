@@ -1,7 +1,6 @@
 import { run } from '../exec';
-import { listItermSessions, readScreen as itermReadScreen, sendText } from './iterm';
-import { findRollout as defaultFindRollout, summarizeRollout } from './rollout';
-import { classifyScreen } from './screen';
+import { listItermSessions, readScreen as itermReadScreen } from './iterm';
+import { agentRuntimeId, findRuntime } from './runtimes';
 import {
   acquireLock,
   loadRegistry,
@@ -18,6 +17,8 @@ import {
   ItermSession,
   PsRow,
   RETRY_PROMPTS,
+  RolloutSummary,
+  ScreenInfo,
   WatchdogConfig,
 } from './types';
 
@@ -50,25 +51,13 @@ export function psTable(): PsRow[] {
 }
 
 export function findTuiPid(
-  agent: { threadId?: string; tty?: string },
+  agent: { threadId?: string; tty?: string; runtime?: string },
   table: PsRow[],
+  runtimeId?: string,
 ): { pid: string | null; source: string } {
-  const threadId = agent.threadId ?? '';
-  if (threadId) {
-    const escaped = threadId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const pattern = new RegExp(`\\bcodex\\s+resume\\s+${escaped}\\b`);
-    for (const row of table) {
-      if (pattern.test(row.command)) return { pid: row.pid, source: 'resume-cmdline' };
-    }
-  }
-  const tty = (agent.tty ?? '').replace('/dev/', '');
-  if (tty) {
-    const candidates = table.filter(
-      (row) => row.tty.replace('/dev/', '') === tty && /(^|\/)codex(\s|$)/.test(row.command),
-    );
-    if (candidates.length === 1) return { pid: candidates[0].pid, source: 'tty' };
-  }
-  return { pid: null, source: 'not-found' };
+  const adapter = findRuntime(runtimeId ?? agent.runtime);
+  if (!adapter) return { pid: null, source: 'unknown_runtime' };
+  return adapter.findPid(agent, table);
 }
 
 export interface InspectDeps {
@@ -84,47 +73,48 @@ export function inspectAgent(
   now: number,
   deps: InspectDeps = {},
 ): Inspection {
-  const readScreen = deps.readScreen ?? itermReadScreen;
-  const findRollout = deps.findRollout ?? defaultFindRollout;
-
-  const uuid = agent.sessionUuid ?? '';
-  const matches = uuid ? sessions.filter((s) => s.uuid === uuid) : [];
-  const { pid, source: pidSource } = findTuiPid(agent, psRows);
-  const rollout = summarizeRollout(findRollout(agent.threadId ?? ''));
-  const screen = matches.length === 1 ? readScreen(uuid) : null;
-  const screenInfo = classifyScreen(screen ?? '', cfg);
-
-  let state: string;
-  if (!pid) state = 'process_missing';
-  else if (matches.length === 0) state = 'session_missing';
-  else if (matches.length > 1) state = 'uuid_ambiguous';
-  else if (screen === null) state = 'screen_unreadable';
-  // 新会话要等第一次输入才产生 Codex thread：未绑定时不是异常，不能报 rollout_missing。
-  else if (!agent.threadId) state = 'awaiting_input';
-  else if (!rollout.found) state = 'rollout_missing';
-  else if (screenInfo.running) state = 'running';
-  else if (screenInfo.inputPending) state = 'input_pending';
-  else if (rollout.open) {
-    const idleFor = now - (rollout.lastEventTs || now);
-    if (screenInfo.errorEvidence) state = 'aborted_429';
-    else if (idleFor >= cfg.idleStallSeconds) state = 'aborted_other';
-    else state = 'between_steps';
-  } else {
-    const age = now - (rollout.lastEventTs || 0);
-    if (screenInfo.errorEvidence && age <= cfg.maxAbortAgeSeconds) state = 'aborted_429';
-    else state = 'completed';
+  const runtimeId = agentRuntimeId(agent);
+  const adapter = findRuntime(runtimeId);
+  if (!adapter) {
+    const empty: RolloutSummary = {
+      found: false,
+      path: null,
+      turnId: '',
+      open: false,
+      lastEventTs: 0,
+      lastTaskStartedTs: 0,
+      lastTaskCompleteTs: 0,
+      lastEventType: '',
+      lastAgentMessage: '',
+    };
+    const emptyScreen: ScreenInfo = {
+      running: false,
+      idle: false,
+      inputPending: false,
+      errorEvidence: false,
+      evidence: '',
+      lastPrompt: '',
+    };
+    return {
+      agentId: agent.agentId,
+      runtime: runtimeId,
+      state: 'unknown',
+      pid: null,
+      pidSource: 'unknown_runtime',
+      sessionCount: 0,
+      rollout: empty,
+      screen: emptyScreen,
+      checkedAt: now,
+    };
   }
-
-  return {
-    agentId: agent.agentId,
-    state,
-    pid,
-    pidSource,
-    sessionCount: matches.length,
-    rollout,
-    screen: screenInfo,
-    checkedAt: now,
-  };
+  const result = adapter.inspect(
+    { agent, cfg, sessions, psRows, now },
+    {
+      readScreen: deps.readScreen ?? itermReadScreen,
+      findSession: deps.findRollout,
+    },
+  );
+  return { agentId: agent.agentId, runtime: runtimeId, ...result };
 }
 
 export interface Decision {
@@ -142,6 +132,9 @@ export function decide(
   options: { manual?: boolean; force?: boolean } = {},
 ): Decision {
   if (agent.paused) return { action: 'skip', reason: 'paused' };
+  const adapter = findRuntime(agent.runtime);
+  // runtime 自己会重试 429 时，aw 不得重复续跑。
+  if (adapter?.selfRetries) return { action: 'skip', reason: 'runtime_handles_retries' };
   if (inspection.state !== 'aborted_429') {
     return { action: 'skip', reason: `state=${inspection.state}` };
   }
@@ -252,10 +245,15 @@ export function performSend(
   cfg: WatchdogConfig,
   now: number,
 ): boolean {
-  const prompt = agent.role === 'main' ? RETRY_PROMPTS.main : RETRY_PROMPTS.sub;
+  const adapter = findRuntime(agent.runtime);
+  const prompt = adapter
+    ? adapter.retryPrompt(agent.role)
+    : agent.role === 'main'
+      ? RETRY_PROMPTS.main
+      : RETRY_PROMPTS.sub;
   let ok: boolean;
   try {
-    ok = sendText(agent.sessionUuid, prompt);
+    ok = adapter ? adapter.sendPrompt(agent.sessionUuid, prompt) : false;
   } catch {
     ok = false;
   }

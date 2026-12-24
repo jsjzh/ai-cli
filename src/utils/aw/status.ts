@@ -1,10 +1,12 @@
 import { AW_JSON_SCHEMA_VERSION, isoFromSeconds, projectJson, taskSummaryJson } from './json';
+import { agentRuntimeId, taskSubRuntime } from './runtimes';
 import { AgentRecord, ProjectRecord, RepoRole, StateData, TaskRecord } from './types';
 import { getWorktreeState, WorktreeState } from './worktree';
 
 export interface TaskWorktreeRow {
   repoId: string;
   role: RepoRole | '';
+  runtime: string;
   baselineBranch: string;
   branch: string;
   worktreePath: string;
@@ -28,6 +30,7 @@ export interface TaskWorktreeSummary {
 export interface TaskAgentRow {
   agentId: string;
   role: AgentRecord['role'];
+  runtime: string;
   repoId: string;
   parentId: string | null;
   threadId: string;
@@ -59,6 +62,7 @@ export function collectTaskWorktreeRows(
       return {
         repoId,
         role: repo?.role ?? '',
+        runtime: taskSubRuntime(task),
         baselineBranch: '',
         branch: '',
         worktreePath,
@@ -76,6 +80,7 @@ export function collectTaskWorktreeRows(
     return {
       repoId,
       role: repo?.role ?? '',
+      runtime: plan?.runtime ?? taskSubRuntime(task),
       baselineBranch: plan?.baselineBranch ?? '',
       branch: plan?.branch ?? '',
       worktreePath,
@@ -129,6 +134,7 @@ export function collectTaskAgentRows(
     .map((agent) => ({
       agentId: agent.agentId,
       role: agent.role,
+      runtime: agentRuntimeId(agent),
       repoId: agent.repoId,
       parentId: agent.parentId ?? null,
       threadId: agent.threadId,
@@ -155,6 +161,7 @@ export function worktreeJson(row: TaskWorktreeRow) {
   return {
     repoId: row.repoId,
     role: row.role || null,
+    runtime: row.runtime || null,
     baselineBranch: row.baselineBranch || null,
     branch: row.branch || null,
     worktreePath: row.worktreePath || null,
@@ -175,6 +182,7 @@ export function agentJson(row: TaskAgentRow, state: StateData) {
   const st = state.agents[row.agentId] ?? {};
   return {
     agentId: row.agentId,
+    runtime: row.runtime,
     role: row.role,
     repoId: row.repoId || null,
     parentId: row.parentId,

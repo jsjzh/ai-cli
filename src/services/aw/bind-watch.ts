@@ -10,7 +10,7 @@ import { acquirePathLock, releasePathLock } from '../../utils/aw/store';
 import { parseSecondsFlag } from '../../utils/aw/wait';
 import { parseArgs } from '../../utils/aw/workspace';
 
-/** 内部命令：轮询按 cwd 补绑新会话的 Codex thread（由 task new / open / add 后台拉起）。 */
+/** 内部命令：轮询按 cwd 补绑新会话的 会话 ID（Codex 为 thread）（由 task new / open / add 后台拉起）。 */
 export default async function bindWatch(args: string[] = []): Promise<void> {
   const { flags } = parseArgs(args);
   const timeoutSeconds = parseSecondsFlag(flags.timeout, BIND_WATCH_DEFAULT_TIMEOUT_SECONDS, 0);

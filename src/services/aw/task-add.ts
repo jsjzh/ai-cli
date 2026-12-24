@@ -8,6 +8,8 @@ import { spawnBindWatcher } from '../../utils/aw/bind-watch';
 import { liveSessionUuids } from '../../utils/aw/iterm';
 import { launchWithScript, splitScriptFor } from '../../utils/aw/launch';
 import { versionDir } from '../../utils/aw/paths';
+import { chooseRepoRuntimes } from '../../utils/aw/runtime-prompt';
+import { runtimeLabel, taskMainRuntime, taskSubRuntime } from '../../utils/aw/runtimes';
 import { loadRegistry, saveProjectRecord } from '../../utils/aw/store';
 import {
   buildTaskPlans,
@@ -88,6 +90,9 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
   ]);
   const newRepoIds = picked as string[];
   const repoById = new Map(project.repos.map((repo) => [repo.id, repo]));
+  // 继承任务的子 Agent 默认 runtime；新仓库可单独覆盖。
+  const runtimes = { main: taskMainRuntime(task), sub: taskSubRuntime(task) };
+  const runtimeByRepo = await chooseRepoRuntimes(newRepoIds, runtimes.sub);
 
   const baselineByRepo = new Map<string, string>();
   for (const repoId of newRepoIds) {
@@ -138,9 +143,16 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
     return;
   }
 
-  const newPlans: RepoPlan[] = newRepoIds.map((repoId) =>
-    buildRepoPlan(repoById.get(repoId)!, project.id, task.version, baselineByRepo.get(repoId)!),
-  );
+  const newPlans: RepoPlan[] = newRepoIds.map((repoId) => {
+    const plan = buildRepoPlan(
+      repoById.get(repoId)!,
+      project.id,
+      task.version,
+      baselineByRepo.get(repoId)!,
+    );
+    const override = runtimeByRepo[repoId];
+    return override ? { ...plan, runtime: override } : plan;
+  });
   const problems: string[] = [];
   for (const plan of newPlans) {
     const repo = repoById.get(plan.repoId)!;
@@ -170,7 +182,9 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
 
   console.log(pc.cyan('\n即将为版本追加以下 worktree：'));
   for (const plan of newPlans) {
-    console.log(`  - ${plan.repoId}  ${plan.baselineBranch} → ${plan.branch}`);
+    console.log(
+      `  - ${plan.repoId}  ${plan.baselineBranch} → ${plan.branch}  [${runtimeLabel(plan.runtime ?? runtimes.sub)}]`,
+    );
     console.log(pc.dim(`    ${plan.worktreePath}`));
   }
   const { confirmed } = await inquirer.prompt([
@@ -208,7 +222,7 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
   try {
     createWorktreesAtomically(repos, newPlans);
     created = true;
-    const sections = sectionsForRepoIds(project, allRepoIds, dir, allPlans);
+    const sections = sectionsForRepoIds(project, allRepoIds, dir, allPlans, runtimes);
     syncProjectSectionsFile(
       agentsFile,
       sections.map((section) => ({
@@ -238,7 +252,7 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
   }
 
   // 已有 main：在 main 所在 tab 里追加分屏
-  const newSections = sectionsForRepoIds(project, newRepoIds, dir, newPlans).filter(
+  const newSections = sectionsForRepoIds(project, newRepoIds, dir, newPlans, runtimes).filter(
     (section) => section.role !== 'main',
   );
   try {
@@ -248,7 +262,9 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
       });
       const result = await launchWithScript([plan], splitScriptFor(mainAgentSessionUuid));
       console.log(
-        pc.green(`✔ 已并入 ${result.plans[0].agentId}  session=${result.plans[0].sessionUuid}`),
+        pc.green(
+          `✔ 已并入 ${result.plans[0].agentId}  runtime=${result.plans[0].runtime}  session=${result.plans[0].sessionUuid}`,
+        ),
       );
       const { bound, unbound } = reconcileLaunched(
         { workspace, liveSessions: liveSessionUuids() },

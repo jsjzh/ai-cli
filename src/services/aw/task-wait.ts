@@ -5,6 +5,7 @@ import { listItermSessions, liveSessionUuids } from '../../utils/aw/iterm';
 import { AW_JSON_SCHEMA_VERSION, emitJson } from '../../utils/aw/json';
 import { isWatchdogLoaded } from '../../utils/aw/launchd';
 import { sleep } from '../../utils/aw/launch';
+import { listRuntimes } from '../../utils/aw/runtimes';
 import { loadProjectRecord, loadRegistry, loadWatchdogConfig } from '../../utils/aw/store';
 import { Inspection } from '../../utils/aw/types';
 import {
@@ -37,11 +38,26 @@ function printInspections(inspections: Inspection[], watchdogLoaded: boolean): v
   }
 }
 
+function currentSessionIds(): string[] {
+  const ids: string[] = [];
+  for (const adapter of listRuntimes()) {
+    const id = adapter.sessionIdFromEnv(process.env);
+    if (id) ids.push(id);
+  }
+  return ids;
+}
+
 function resolveTarget(workspace: string, raw: string | undefined): TargetResolution {
   const registry = loadRegistry();
   const agents = Object.values(registry.agents);
-  const threadId = process.env.CODEX_THREAD_ID ?? '';
-  const current = threadId ? agents.find((agent) => agent.threadId === threadId) : undefined;
+  // 优先用 aw 注入的 AW_AGENT_ID；其次兼容各 runtime 的会话环境变量，最后靠 cwd 兜底。
+  const agentId = (process.env.AW_AGENT_ID ?? '').trim();
+  const sessionIds = currentSessionIds();
+  const current =
+    (agentId ? agents.find((agent) => agent.agentId === agentId) : undefined) ??
+    sessionIds
+      .map((id) => agents.find((agent) => agent.threadId === id))
+      .find((agent): agent is (typeof agents)[number] => Boolean(agent));
   if (current && current.role !== 'main') {
     return {
       target: null,
@@ -74,7 +90,11 @@ function resolveTarget(workspace: string, raw: string | undefined): TargetResolu
     return { target: { project: projectId, version, parentId } };
   }
 
-  const main = findCurrentMainAgent(agents, { threadId, cwd: process.cwd() });
+  const main = findCurrentMainAgent(agents, {
+    agentId,
+    threadId: sessionIds[0] ?? '',
+    cwd: process.cwd(),
+  });
   if (!main) {
     return {
       target: null,
@@ -179,6 +199,7 @@ export default async function taskWait(args: string[] = []): Promise<void> {
       waitedSeconds: Math.round((Date.now() - startedAt) / 1000),
       agents: inspections.map((inspection) => ({
         agentId: inspection.agentId,
+        runtime: inspection.runtime ?? 'codex',
         state: inspection.state,
       })),
     });

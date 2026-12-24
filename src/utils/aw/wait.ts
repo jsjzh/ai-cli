@@ -33,8 +33,15 @@ export function isAgentWorkingState(state: string | undefined): boolean {
 
 export function findCurrentMainAgent(
   agents: AgentRecord[],
-  options: { threadId?: string; cwd?: string },
+  options: { agentId?: string; threadId?: string; cwd?: string },
 ): AgentRecord | null {
+  // 注入的 AW_AGENT_ID 是最可靠的身份：不依赖任何 runtime 专属环境变量。
+  const agentId = options.agentId?.trim() ?? '';
+  if (agentId) {
+    const matched = agents.find((agent) => agent.role === 'main' && agent.agentId === agentId);
+    if (matched) return matched;
+  }
+
   const threadId = options.threadId?.trim() ?? '';
   if (threadId) {
     const matched = agents.filter((agent) => agent.role === 'main' && agent.threadId === threadId);

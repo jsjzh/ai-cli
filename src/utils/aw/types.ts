@@ -30,6 +30,8 @@ export interface RepoPlan {
   baselineBranch: string;
   branch: string;
   worktreePath: string;
+  /** 该仓库子 Agent 的 runtime 覆盖；缺省继承任务的子 Agent 默认 runtime。 */
+  runtime?: string;
   createdAt: string;
   cleanedAt?: string;
   mergedAt?: string;
@@ -41,6 +43,10 @@ export interface TaskRecord {
   version: string;
   description: string;
   repos: string[];
+  /** 主 Agent 默认 runtime；旧任务缺省按 codex。 */
+  mainRuntime?: string;
+  /** 子 Agent 默认 runtime；缺省继承 mainRuntime（再缺省按 codex）。 */
+  subRuntime?: string;
   createdAt: string;
   doneAt?: string;
   /** v2 任务固定为每个仓库记录 worktree 计划；v1 旧任务没有该字段。 */
@@ -67,7 +73,10 @@ export interface AgentRecord {
   parentId: string | null;
   sessionUuid: string;
   tty: string;
+  /** runtime 会话 ID（Codex 为 thread id）；旧数据兼容字段名。 */
   threadId: string;
+  /** Agent runtime；旧数据缺省按 codex。 */
+  runtime?: string;
   branch: string;
   /** 未绑定会话的起始时间（Unix 秒）；自动补绑只接受此后创建的 thread。 */
   bindAfter?: number;
@@ -82,6 +91,7 @@ export interface PaneRecord {
   version: string;
   repoId: string;
   role: AgentRole;
+  runtime?: string;
   sessionUuid: string;
   tty: string;
   cwd: string;
@@ -193,6 +203,7 @@ export interface RolloutSummary {
 
 export interface Inspection {
   agentId: string;
+  runtime?: string;
   state: string;
   pid: string | null;
   pidSource: string;

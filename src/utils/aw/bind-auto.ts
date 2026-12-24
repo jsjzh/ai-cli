@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { updateAgentsThread } from './agents';
 import { bindLockPath, expandHome, versionDir } from './paths';
-import { findThreadByCwd } from './rollout';
+import { agentRuntimeId, findRuntime } from './runtimes';
 import { acquirePathLock, loadRegistry, logEvent, releasePathLock, upsertAgent } from './store';
 
 export interface ReconcileOptions {
@@ -57,10 +57,12 @@ export function reconcileBindings(options: ReconcileOptions = {}): ReconcileResu
 
 function reconcileBindingsLocked(options: ReconcileOptions): ReconcileResult[] {
   const registry = loadRegistry(options.home);
-  const lookup =
-    options.findThreadByCwd ??
-    ((cwd: string, minCreatedAt: number, codexHome?: string) =>
-      findThreadByCwd(cwd, { minCreatedAt, codexHome }));
+  const injected = options.findThreadByCwd;
+  const lookupSession = (runtimeId: string, cwd: string, minCreatedAt: number): string | null => {
+    if (injected) return injected(cwd, minCreatedAt, options.codexHome);
+    const adapter = findRuntime(runtimeId);
+    return adapter ? adapter.findSessionByCwd(cwd, { minCreatedAt }) : null;
+  };
 
   const used = new Set(
     Object.values(registry.agents)
@@ -77,7 +79,8 @@ function reconcileBindingsLocked(options: ReconcileOptions): ReconcileResult[] {
 
     const since = Math.max(agent.registeredAt || 0, agent.bindAfter || 0);
     const minCreatedAt = Math.max(0, Math.floor(since) - CREATED_AT_SLACK_SECONDS);
-    const threadId = lookup(cwd, minCreatedAt, options.codexHome);
+    const runtimeId = agentRuntimeId(agent);
+    const threadId = lookupSession(runtimeId, cwd, minCreatedAt);
     if (!threadId || used.has(threadId)) continue;
 
     upsertAgent({ ...agent, threadId, bindAfter: 0 }, options.home);
@@ -86,7 +89,7 @@ function reconcileBindingsLocked(options: ReconcileOptions): ReconcileResult[] {
     if (options.workspace) {
       const dir = versionDir(options.workspace, agent.project, agent.version);
       if (fs.existsSync(dir)) {
-        updateAgentsThread(dir, agent.role, agent.repoId, threadId);
+        updateAgentsThread(dir, agent.role, agent.repoId, threadId, runtimeId);
       }
     }
     logEvent('bind_auto', { agentId: agent.agentId, threadId }, options.home);

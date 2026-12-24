@@ -7,6 +7,7 @@ import { LaunchPlan, buildPlan } from './launch';
 import { listProjectRecords, loadProjectRecord } from './store';
 import { ProjectRecord, RepoPlan, TaskRecord } from './types';
 import { versionDir } from './paths';
+import { normalizeRuntimeId } from './runtimes';
 import { truncateLabel } from './text';
 
 export interface TaskContext {
@@ -45,8 +46,11 @@ export function sectionsForRepoIds(
   repoIds: string[],
   versionPath: string,
   repoPlans?: RepoPlan[],
+  runtimes: { main?: string; sub?: string } = {},
 ): SectionEntry[] {
-  const sections: SectionEntry[] = [{ role: 'main', repoId: '', cwd: versionPath }];
+  const sections: SectionEntry[] = [
+    { role: 'main', repoId: '', cwd: versionPath, runtime: normalizeRuntimeId(runtimes.main) },
+  ];
   for (const repoId of repoIds) {
     const repo = project.repos.find((r) => r.id === repoId);
     if (!repo) continue;
@@ -55,6 +59,7 @@ export function sectionsForRepoIds(
       role: repo.role,
       repoId: repo.id,
       cwd: plan?.worktreePath ?? repo.path,
+      runtime: normalizeRuntimeId(plan?.runtime ?? runtimes.sub),
     });
   }
   return sections;
@@ -75,6 +80,7 @@ export function filterLaunchSections(
 
 export interface BuildPlanOptions {
   threadIdByKey?: Record<string, string>;
+  runtimeByKey?: Record<string, string>;
   newSession?: boolean;
 }
 
@@ -90,6 +96,7 @@ export function buildTaskPlans(
     const repoId = section.repoId ?? '';
     const key = sectionKey(section);
     const threadId = options.newSession ? '' : (options.threadIdByKey?.[key] ?? '');
+    const runtime = normalizeRuntimeId(options.runtimeByKey?.[key] ?? section.runtime);
     return buildPlan({
       project: project.id,
       version,
@@ -97,6 +104,7 @@ export function buildTaskPlans(
       role: section.role,
       cwd: section.cwd ?? '',
       parentId: section.role === 'main' ? null : mainAgentId,
+      runtime,
       threadId,
       versionDir: versionPath,
     });

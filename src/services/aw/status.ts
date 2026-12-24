@@ -17,6 +17,7 @@ import {
   loadRegistry,
   loadState,
 } from '../../utils/aw/store';
+import { runtimeLabel, taskMainRuntime, taskSubRuntime } from '../../utils/aw/runtimes';
 import { truncateLabel } from '../../utils/aw/text';
 import {
   AGENT_ROLE_LABELS,
@@ -152,6 +153,11 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
   console.log(pc.bold(pc.cyan(`\n${projectTitle(project)} / ${task.version}\n`)));
   console.log(task.description || pc.dim('(无描述)'));
   console.log(pc.dim(`目录：${versionDir(workspace, project.id, task.version)}`));
+  console.log(
+    pc.dim(
+      `Runtime：主 Agent ${runtimeLabel(taskMainRuntime(task))}，子 Agent 默认 ${runtimeLabel(taskSubRuntime(task))}`,
+    ),
+  );
   console.log(pc.dim(`创建：${shortTime(task.createdAt)}`));
   if (task.doneAt) console.log(pc.dim(`完成：${shortTime(task.doneAt)}`));
 
@@ -211,7 +217,7 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
     );
   }
   const agentTable = new Table({
-    head: ['Agent', '角色', '状态', '存活', 'bind', 'iTerm UUID', 'cwd', '分支'],
+    head: ['Agent', '角色', 'Runtime', '状态', '存活', 'bind', 'iTerm UUID', 'cwd', '分支'],
     style: TABLE_STYLE,
   });
   for (const agent of agents) {
@@ -223,6 +229,7 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
     agentTable.push([
       agent.agentId,
       AGENT_ROLE_LABELS[agent.role] ?? agent.role,
+      agent.runtime,
       agentState,
       aliveLabel,
       agent.bound ? agent.threadId : agent.alive === true ? '待首次输入' : '未 bind',
@@ -235,7 +242,7 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
   if (agents.some((agent) => !agent.bound && agent.alive === true)) {
     console.log(
       pc.dim(
-        '待首次输入：新会话要等第一次输入才产生 Codex thread，发送后会自动绑定（无需手动 bind）。',
+        '待首次输入：新会话要等第一次输入才产生会话 ID（Codex 为 thread），发送后会自动绑定（无需手动 bind）。',
       ),
     );
   }

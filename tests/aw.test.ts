@@ -11,7 +11,20 @@ import {
   syncProjectSections,
 } from '../src/utils/aw/agents';
 import { buildDoctorReport } from '../src/utils/aw/doctor';
-import { AW_JSON_SCHEMA_VERSION } from '../src/utils/aw/json';
+import { AW_JSON_SCHEMA_VERSION, taskSummaryJson } from '../src/utils/aw/json';
+import { buildPlan } from '../src/utils/aw/launch';
+import {
+  DEFAULT_RUNTIME,
+  RuntimeAdapter,
+  agentRuntimeId,
+  findRuntime,
+  listRuntimes,
+  registerRuntime,
+  runtimeChoices,
+  taskMainRuntime,
+  taskSubRuntime,
+  unregisterRuntime,
+} from '../src/utils/aw/runtimes';
 import {
   buildSendTextScript,
   createSplitScript,
@@ -2092,5 +2105,423 @@ describe('aw auto bind by cwd', () => {
     expect(reconcileBindings({ home, findThreadByCwd: () => THREAD_A })).toEqual([
       { agentId: 'demo', threadId: THREAD_A },
     ]);
+  });
+});
+
+describe('aw agent runtime abstraction', () => {
+  function fakeRuntime(id: string, overrides: Partial<RuntimeAdapter> = {}): RuntimeAdapter {
+    return {
+      id,
+      label: `${id} CLI`,
+      description: `${id} runtime`,
+      sessionEnvVar: `${id.toUpperCase()}_SESSION_ID`,
+      selfRetries: false,
+      isAvailable: () => true,
+      sessionIdFromEnv: (env) => (env[`${id.toUpperCase()}_SESSION_ID`] ?? '').trim(),
+      launchCommand: (sessionId) => (sessionId ? `${id} resume ${shellQuote(sessionId)}` : id),
+      findPid: (_agent, table) => {
+        const row = table.find((item) => item.command.includes(id));
+        return row ? { pid: row.pid, source: 'fake-cmdline' } : { pid: null, source: 'not-found' };
+      },
+      findSessionByCwd: () => null,
+      inspect: () => ({
+        state: 'completed',
+        pid: '99',
+        pidSource: 'fake',
+        sessionCount: 1,
+        rollout: {
+          found: true,
+          path: null,
+          turnId: 'turn-9',
+          open: false,
+          lastEventTs: 100,
+          lastTaskStartedTs: 90,
+          lastTaskCompleteTs: 95,
+          lastEventType: 'task_complete',
+          lastAgentMessage: '',
+        },
+        screen: {
+          running: false,
+          idle: true,
+          inputPending: false,
+          errorEvidence: false,
+          evidence: '',
+          lastPrompt: '',
+        },
+        checkedAt: 100,
+      }),
+      retryPrompt: () => 'resume from checkpoint',
+      sendPrompt: () => true,
+      hasSessionEvidence: (sessionId) => Boolean(sessionId),
+      ...overrides,
+    };
+  }
+
+  it('defaults to codex and only offers available runtimes in choices', () => {
+    expect(DEFAULT_RUNTIME).toBe('codex');
+    expect(findRuntime()?.id).toBe('codex');
+    expect(findRuntime('codex')?.launchCommand('t-1')).toBe("codex resume 't-1'");
+    expect(runtimeChoices().map((choice) => choice.value)).toContain('codex');
+
+    registerRuntime(fakeRuntime('broken', { isAvailable: () => false }));
+    try {
+      expect(listRuntimes().map((adapter) => adapter.id)).toContain('broken');
+      expect(listRuntimes({ availableOnly: true }).map((adapter) => adapter.id)).not.toContain(
+        'broken',
+      );
+      expect(runtimeChoices().map((choice) => choice.value)).not.toContain('broken');
+    } finally {
+      unregisterRuntime('broken');
+    }
+    expect(findRuntime('broken')).toBeNull();
+  });
+
+  it('treats legacy records without runtime as codex', () => {
+    expect(agentRuntimeId({})).toBe('codex');
+    expect(agentRuntimeId(null)).toBe('codex');
+    expect(taskMainRuntime({ version: '1.0.0', description: '', repos: [], createdAt: '' })).toBe(
+      'codex',
+    );
+    expect(taskSubRuntime({ mainRuntime: 'claude' })).toBe('claude');
+    expect(taskSubRuntime({ mainRuntime: 'claude', subRuntime: 'qoder' })).toBe('qoder');
+
+    const legacyPlan = buildPlan({
+      project: 'demo',
+      version: '1.0.0',
+      repoId: 'api',
+      role: 'backend',
+      cwd: '/w/api',
+      parentId: 'demo-1.0.0-main',
+      threadId: 'thread-1',
+      versionDir: '/versions/1.0.0',
+    });
+    expect(legacyPlan.runtime).toBe('codex');
+    expect(legacyPlan.command).toContain('export AW_AGENT_ID=');
+    expect(legacyPlan.command).toContain(`--runtime 'codex'`);
+    expect(legacyPlan.command).toContain("codex resume 'thread-1'");
+  });
+
+  it('builds task plans from task runtime defaults plus per-repo overrides', () => {
+    registerRuntime(fakeRuntime('claude'));
+    try {
+      const project: ProjectRecord = {
+        schemaVersion: 2,
+        id: 'demo',
+        displayName: 'Demo',
+        description: 'desc',
+        createdAt: '',
+        repos: [makeRepo('api', '/repo/api'), makeRepo('web', '/repo/web', 'frontend')],
+        tasks: [],
+      };
+      const plans: RepoPlan[] = [
+        {
+          repoId: 'api',
+          baselineBranch: 'stable',
+          branch: 'aw-version/1.0.0',
+          worktreePath: '/worktrees/api',
+          runtime: 'claude',
+          createdAt: '',
+        },
+        {
+          repoId: 'web',
+          baselineBranch: 'stable',
+          branch: 'aw-version/1.0.0',
+          worktreePath: '/worktrees/web',
+          createdAt: '',
+        },
+      ];
+      const sections = sectionsForRepoIds(project, ['api', 'web'], '/versions/1.0.0', plans, {
+        main: 'codex',
+        sub: 'claude',
+      });
+      expect(sections.map((section) => section.runtime)).toEqual(['codex', 'claude', 'claude']);
+
+      const launchPlans = buildTaskPlans(project, '1.0.0', '/versions/1.0.0', sections, {
+        runtimeByKey: { web: 'codex' },
+        threadIdByKey: { web: 't-web' },
+      });
+      expect(launchPlans.map((plan) => plan.runtime)).toEqual(['codex', 'claude', 'codex']);
+      expect(launchPlans[1].command).toContain('claude');
+      expect(launchPlans[1].command).toContain('export AW_AGENT_ID=');
+      expect(launchPlans[2].command).toContain("codex resume 't-web'");
+    } finally {
+      unregisterRuntime('claude');
+    }
+  });
+
+  it('dispatches inspection and retries through the runtime adapter', () => {
+    registerRuntime(fakeRuntime('claude'));
+    try {
+      const agent: AgentRecord = {
+        agentId: 'demo-1.0.0-api',
+        project: 'demo',
+        version: '1.0.0',
+        repoId: 'api',
+        role: 'backend',
+        cwd: '/w/api',
+        parentId: 'demo-1.0.0-main',
+        sessionUuid: 'u1',
+        tty: '/dev/ttys001',
+        threadId: 'sess-1',
+        runtime: 'claude',
+        branch: 'aw-version/1.0.0',
+        registeredAt: 0,
+        updatedAt: 0,
+      };
+      const inspection = inspectAgent(
+        agent,
+        DEFAULT_WATCHDOG_CONFIG,
+        [{ uuid: 'u1', tty: '/dev/ttys001' }],
+        [{ pid: '7', tty: 'ttys001', command: 'claude' }],
+        100,
+      );
+      expect(inspection.runtime).toBe('claude');
+      expect(inspection.state).toBe('completed');
+      expect(inspection.pidSource).toBe('fake');
+
+      const unknown = inspectAgent(
+        { ...agent, runtime: 'ghost' },
+        DEFAULT_WATCHDOG_CONFIG,
+        [{ uuid: 'u1', tty: '/dev/ttys001' }],
+        [{ pid: '7', tty: 'ttys001', command: 'ghost' }],
+        100,
+      );
+      expect(unknown.state).toBe('unknown');
+      expect(unknown.pidSource).toBe('unknown_runtime');
+
+      // runtime 自身会重试 429：watchdog 不得重复续跑。
+      const selfRetrying = fakeRuntime('qoder', { selfRetries: true });
+      registerRuntime(selfRetrying);
+      try {
+        const decision = decide(
+          { ...agent, runtime: 'qoder' },
+          {
+            agentId: agent.agentId,
+            runtime: 'qoder',
+            state: 'aborted_429',
+            pid: '1',
+            pidSource: 'fake',
+            sessionCount: 1,
+            rollout: {
+              found: true,
+              path: null,
+              turnId: 't1',
+              open: true,
+              lastEventTs: 100,
+              lastTaskStartedTs: 90,
+              lastTaskCompleteTs: 0,
+              lastEventType: 'task_started',
+              lastAgentMessage: '',
+            },
+            screen: {
+              running: false,
+              idle: false,
+              inputPending: false,
+              errorEvidence: true,
+              evidence: '429',
+              lastPrompt: '',
+            },
+            checkedAt: 100,
+          },
+          {},
+          DEFAULT_WATCHDOG_CONFIG,
+          1000,
+        );
+        expect(decision).toEqual({ action: 'skip', reason: 'runtime_handles_retries' });
+      } finally {
+        unregisterRuntime('qoder');
+      }
+    } finally {
+      unregisterRuntime('claude');
+    }
+  });
+
+  it('writes and parses runtime-specific session fields in AGENTS.md', () => {
+    const rendered = renderProjectSection(
+      { role: 'backend', repoId: 'api', cwd: '/repo', runtime: 'claude' },
+      'sess-1',
+      'uuid-1',
+    );
+    expect(rendered).toContain('claude session: sess-1');
+
+    const claudeDoc = `## 项目\n\n### 后端（api）\n\n1. 项目目录：/repo\n2. claude session: sess-1\n3. iTerm2 session UUID: uuid-1\n`;
+    expect(parseProjectEntries(claudeDoc).api).toMatchObject({
+      runtime: 'claude',
+      threadId: 'sess-1',
+    });
+
+    const legacyDoc = `## 项目\n\n### 主 Agent\n\n1. 项目目录：/v\n2. codex cli session: thread-1\n3. iTerm2 session UUID: uuid-1\n`;
+    expect(parseProjectEntries(legacyDoc).main).toMatchObject({
+      runtime: 'codex',
+      threadId: 'thread-1',
+    });
+
+    const templateDoc = `## 项目\n\n### 主 Agent\n\n1. 项目目录：\n2. session: TODO\n3. iTerm2 session UUID: TODO\n`;
+    expect(parseProjectEntries(templateDoc).main).toMatchObject({
+      runtime: 'codex',
+      threadId: '',
+    });
+
+    const synced = syncProjectSections(templateDoc, [
+      { role: 'main', cwd: '/v', threadId: 'thread-2', runtime: 'codex' },
+    ]);
+    expect(synced).toContain('2. codex cli session: thread-2');
+  });
+
+  it('exposes runtimes in task summary and status JSON', () => {
+    const summary = taskSummaryJson({
+      version: '1.0.0',
+      description: 'x',
+      repos: ['api'],
+      createdAt: '2026-12-24T00:00:00.000Z',
+    });
+    expect(summary.mainRuntime).toBe('codex');
+    expect(summary.subRuntime).toBe('codex');
+
+    const project: ProjectRecord = {
+      schemaVersion: 2,
+      id: 'demo',
+      displayName: 'Demo',
+      description: 'desc',
+      createdAt: '',
+      repos: [makeRepo('api', '/repo/api')],
+      tasks: [
+        {
+          version: '1.0.0',
+          description: 'x',
+          repos: ['api'],
+          mainRuntime: 'codex',
+          subRuntime: 'claude',
+          createdAt: '',
+          repoPlans: [
+            {
+              repoId: 'api',
+              baselineBranch: 'stable',
+              branch: 'aw-version/1.0.0',
+              worktreePath: '/worktrees/api',
+              runtime: 'claude',
+              createdAt: '',
+            },
+          ],
+        },
+      ],
+    };
+    const agent: AgentRecord = {
+      agentId: 'demo-1.0.0-api',
+      project: 'demo',
+      version: '1.0.0',
+      repoId: 'api',
+      role: 'backend',
+      cwd: '/worktrees/api',
+      parentId: 'demo-1.0.0-main',
+      sessionUuid: 'u1',
+      tty: '/dev/ttys001',
+      threadId: 'sess-1',
+      runtime: 'claude',
+      branch: 'aw-version/1.0.0',
+      registeredAt: 0,
+      updatedAt: 0,
+    };
+    const json = buildStatusJson({
+      workspace: '/ws',
+      scope: 'task',
+      target: 'demo/1.0.0',
+      autoBound: [],
+      projects: [project],
+      agents: [agent],
+      state: { version: 1, agents: {} },
+      live: new Set(['u1']),
+    });
+    const task = json.projects[0].tasks[0];
+    expect(task.mainRuntime).toBe('codex');
+    expect(task.subRuntime).toBe('claude');
+    expect(task.agents[0].runtime).toBe('claude');
+    expect(task.worktrees[0].runtime).toBe('claude');
+  });
+
+  it('finds the current main agent by injected AW_AGENT_ID', () => {
+    const main: AgentRecord = {
+      agentId: 'demo-1.0.0-main',
+      project: 'demo',
+      version: '1.0.0',
+      repoId: '',
+      role: 'main',
+      cwd: '/versions/1.0.0',
+      parentId: null,
+      sessionUuid: 'u-main',
+      tty: '/dev/ttys001',
+      threadId: '',
+      branch: '',
+      registeredAt: 0,
+      updatedAt: 0,
+    };
+    const child: AgentRecord = {
+      ...main,
+      agentId: 'demo-1.0.0-api',
+      repoId: 'api',
+      role: 'backend',
+      parentId: 'demo-1.0.0-main',
+      sessionUuid: 'u-api',
+    };
+    expect(findCurrentMainAgent([child, main], { agentId: 'demo-1.0.0-main' })).toBe(main);
+    expect(findCurrentMainAgent([child, main], { agentId: 'demo-1.0.0-api' })).toBeNull();
+    expect(findCurrentMainAgent([child, main], { threadId: 'sess-1' })).toBeNull();
+  });
+
+  it('reports unknown agent runtimes in doctor', () => {
+    const workspace = makeTempDir('aw-runtime-doctor-');
+    const repoDir = makeGitRepo('aw-runtime-repo-');
+    const repo = makeRepo('api', repoDir);
+    const plan = buildRepoPlan(repo, 'demo', '1.0.0', 'main');
+    saveProjectRecord(workspace, {
+      schemaVersion: 2,
+      id: 'demo',
+      displayName: 'Demo',
+      description: 'desc',
+      createdAt: '',
+      repos: [repo],
+      tasks: [
+        { version: '1.0.0', description: 'x', repos: ['api'], createdAt: '', repoPlans: [plan] },
+      ],
+    });
+    writeProjectSkeleton(workspace, 'demo', 'desc', 'Demo');
+    const dir = bootstrapVersionDir(workspace, 'demo', '1.0.0', 'x', 'Demo');
+    fs.writeFileSync(
+      path.join(dir, 'AGENTS.md'),
+      syncProjectSections(
+        fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8'),
+        [
+          { role: 'main', cwd: dir },
+          { role: 'backend', repoId: 'api', cwd: plan.worktreePath },
+        ],
+        { pruneMissing: true },
+      ),
+    );
+    const agent: AgentRecord = {
+      agentId: 'demo-1.0.0-api',
+      project: 'demo',
+      version: '1.0.0',
+      repoId: 'api',
+      role: 'backend',
+      cwd: plan.worktreePath,
+      parentId: 'demo-1.0.0-main',
+      sessionUuid: '',
+      tty: '',
+      threadId: 'ghost-1',
+      runtime: 'ghost',
+      branch: plan.branch,
+      registeredAt: 0,
+      updatedAt: 0,
+    };
+    const report = buildDoctorReport({
+      workspace,
+      sessions: [],
+      launchdLoaded: true,
+      registry: { version: 1, agents: { [agent.agentId]: agent } },
+    });
+    expect(report.checks.find((c) => c.name === 'agent_runtime:demo-1.0.0-api')?.status).toBe(
+      'error',
+    );
+    expect(report.ok).toBe(false);
   });
 });

@@ -9,6 +9,7 @@ import { liveSessionUuids } from '../../utils/aw/iterm';
 import { isWatchdogLoaded } from '../../utils/aw/launchd';
 import { launchWithScript, newTabScriptFor } from '../../utils/aw/launch';
 import { versionDir } from '../../utils/aw/paths';
+import { runtimeLabel, taskMainRuntime, taskSubRuntime } from '../../utils/aw/runtimes';
 import { loadRegistry } from '../../utils/aw/store';
 import {
   buildTaskPlans,
@@ -146,7 +147,9 @@ export default async function taskOpen(args: string[] = []): Promise<void> {
     if (agent.threadId && !threadByKey[key]) threadByKey[key] = agent.threadId;
   }
 
-  const allSections = sectionsForRepoIds(project, task.repos, dir, task.repoPlans);
+  // 恢复已保存的 runtime，不重新询问；旧任务缺字段按 codex。
+  const runtimes = { main: taskMainRuntime(task), sub: taskSubRuntime(task) };
+  const allSections = sectionsForRepoIds(project, task.repos, dir, task.repoPlans, runtimes);
   if (missingMain) {
     console.log(
       pc.yellow(
@@ -177,13 +180,13 @@ export default async function taskOpen(args: string[] = []): Promise<void> {
     for (const plan of result.plans) {
       console.log(
         pc.dim(
-          `  - ${plan.agentId}  session=${plan.sessionUuid}  ${plan.threadId ? `resume=${plan.threadId}` : '新会话'}`,
+          `  - ${plan.agentId}  runtime=${runtimeLabel(plan.runtime)}  session=${plan.sessionUuid}  ${plan.threadId ? `resume=${plan.threadId}` : '新会话'}`,
         ),
       );
     }
     if (result.pending.length > 0) {
       console.log(
-        pc.yellow(`⚠ 以下分屏未在超时时间内检测到 codex 进程：${result.pending.join(', ')}`),
+        pc.yellow(`⚠ 以下分屏未在超时时间内检测到对应 runtime 进程：${result.pending.join(', ')}`),
       );
     }
     const { bound, unbound } = reconcileLaunched(
@@ -191,7 +194,7 @@ export default async function taskOpen(args: string[] = []): Promise<void> {
       result.plans,
     );
     if (bound.length > 0) {
-      console.log(pc.green(`✔ 已自动绑定 ${bound.length} 个 Codex 会话`));
+      console.log(pc.green(`✔ 已自动绑定 ${bound.length} 个 Agent 会话`));
       for (const item of bound) console.log(pc.dim(`  - ${item.agentId} → ${item.threadId}`));
     }
     if (unbound.length > 0) {
@@ -199,8 +202,8 @@ export default async function taskOpen(args: string[] = []): Promise<void> {
       console.log(
         pc.dim(
           watching
-            ? '\n新会话要等第一次输入才会产生 Codex thread：在对应分屏发送第一条消息后会自动补绑（后台监听已启动，无需手动 bind）。'
-            : '\n新会话要等第一次输入才会产生 Codex thread：在对应分屏发送第一条消息后，执行 cli aw task list 会自动补绑；也可 cli aw bind 兜底。',
+            ? '\n新会话要等第一次输入才会产生会话 ID（Codex 为 thread）：在对应分屏发送第一条消息后会自动补绑（后台监听已启动，无需手动 bind）。'
+            : '\n新会话要等第一次输入才会产生会话 ID（Codex 为 thread）：在对应分屏发送第一条消息后，执行 cli aw task list 会自动补绑；也可 cli aw bind 兜底。',
         ),
       );
     }

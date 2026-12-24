@@ -17,6 +17,8 @@ import {
 } from '../../utils/aw/store';
 import { buildTaskPlans, sectionsForRepoIds } from '../../utils/aw/task';
 import { bootstrapVersionDir } from '../../utils/aw/templates';
+import { chooseRepoRuntimes, chooseRuntimes } from '../../utils/aw/runtime-prompt';
+import { runtimeLabel } from '../../utils/aw/runtimes';
 import { truncateLabel } from '../../utils/aw/text';
 import { REPO_ROLE_LABELS, RepoPlan } from '../../utils/aw/types';
 import { isValidVersion, requireWorkspace } from '../../utils/aw/workspace';
@@ -161,9 +163,19 @@ export default async function taskNew(): Promise<void> {
   ]);
   const descriptionValue = String(description).trim();
 
-  const repoPlans: RepoPlan[] = selectedRepoIds.map((repoId) =>
-    buildRepoPlan(repoById.get(repoId)!, project.id, versionValue, baselineByRepo.get(repoId)!),
-  );
+  const runtimes = await chooseRuntimes();
+  const runtimeByRepo = await chooseRepoRuntimes(selectedRepoIds, runtimes.sub);
+
+  const repoPlans: RepoPlan[] = selectedRepoIds.map((repoId) => {
+    const plan = buildRepoPlan(
+      repoById.get(repoId)!,
+      project.id,
+      versionValue,
+      baselineByRepo.get(repoId)!,
+    );
+    const override = runtimeByRepo[repoId];
+    return override ? { ...plan, runtime: override } : plan;
+  });
 
   const problems: string[] = [];
   for (const plan of repoPlans) {
@@ -180,8 +192,15 @@ export default async function taskNew(): Promise<void> {
   }
 
   console.log(pc.cyan('\n即将创建以下 worktree：'));
+  console.log(
+    pc.dim(
+      `  主 Agent runtime：${runtimeLabel(runtimes.main)}，子 Agent 默认 runtime：${runtimeLabel(runtimes.sub)}`,
+    ),
+  );
   for (const plan of repoPlans) {
-    console.log(`  - ${plan.repoId}  ${plan.baselineBranch} → ${plan.branch}`);
+    console.log(
+      `  - ${plan.repoId}  ${plan.baselineBranch} → ${plan.branch}  [${runtimeLabel(plan.runtime ?? runtimes.sub)}]`,
+    );
     console.log(pc.dim(`    ${plan.worktreePath}`));
   }
   const { confirmed } = await inquirer.prompt([
@@ -205,12 +224,14 @@ export default async function taskNew(): Promise<void> {
     createWorktreesAtomically(repos, repoPlans);
     created = true;
     bootstrapVersionDir(workspace, project.id, versionValue, descriptionValue, project.displayName);
-    const sections = sectionsForRepoIds(project, selectedRepoIds, dir, repoPlans);
+    const sections = sectionsForRepoIds(project, selectedRepoIds, dir, repoPlans, runtimes);
     syncProjectSectionsFile(path.join(dir, 'AGENTS.md'), sections, { pruneMissing: true });
     project.tasks.push({
       version: versionValue,
       description: descriptionValue,
       repos: selectedRepoIds,
+      mainRuntime: runtimes.main,
+      subRuntime: runtimes.sub,
       createdAt: isoNow(),
       repoPlans,
     });
@@ -233,7 +254,7 @@ export default async function taskNew(): Promise<void> {
     console.log(pc.dim(`  - ${plan.repoId}  ${plan.worktreePath}`));
   }
 
-  const sections = sectionsForRepoIds(project, selectedRepoIds, dir, repoPlans);
+  const sections = sectionsForRepoIds(project, selectedRepoIds, dir, repoPlans, runtimes);
   const plans = buildTaskPlans(project, versionValue, dir, sections);
   try {
     const result = await launchWithScript(plans, newTabScriptFor(plans));
@@ -243,7 +264,7 @@ export default async function taskNew(): Promise<void> {
     }
     if (result.pending.length > 0) {
       console.log(
-        pc.yellow(`⚠ 以下分屏未在超时时间内检测到 codex 进程：${result.pending.join(', ')}`),
+        pc.yellow(`⚠ 以下分屏未在超时时间内检测到对应 runtime 进程：${result.pending.join(', ')}`),
       );
     }
     const { bound, unbound } = reconcileLaunched(
@@ -251,7 +272,7 @@ export default async function taskNew(): Promise<void> {
       result.plans,
     );
     if (bound.length > 0) {
-      console.log(pc.green(`✔ 已自动绑定 ${bound.length} 个 Codex 会话`));
+      console.log(pc.green(`✔ 已自动绑定 ${bound.length} 个 Agent 会话`));
       for (const item of bound) console.log(pc.dim(`  - ${item.agentId} → ${item.threadId}`));
     }
     if (unbound.length > 0) {
@@ -259,8 +280,8 @@ export default async function taskNew(): Promise<void> {
       console.log(
         pc.dim(
           watching
-            ? '\n新会话要等第一次输入才会产生 Codex thread：在对应分屏发送第一条消息后会自动补绑（后台监听已启动，无需手动 bind）。'
-            : '\n新会话要等第一次输入才会产生 Codex thread：在对应分屏发送第一条消息后，执行 cli aw task list 会自动补绑；也可 cli aw bind 兜底。',
+            ? '\n新会话要等第一次输入才会产生会话 ID（Codex 为 thread）：在对应分屏发送第一条消息后会自动补绑（后台监听已启动，无需手动 bind）。'
+            : '\n新会话要等第一次输入才会产生会话 ID（Codex 为 thread）：在对应分屏发送第一条消息后，执行 cli aw task list 会自动补绑；也可 cli aw bind 兜底。',
         ),
       );
     }

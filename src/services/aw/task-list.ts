@@ -5,6 +5,7 @@ import { reconcileBindings } from '../../utils/aw/bind-auto';
 import { liveSessionUuids } from '../../utils/aw/iterm';
 import { AW_JSON_SCHEMA_VERSION, emitJson, isoFromSeconds } from '../../utils/aw/json';
 import { getConfiguredWorkspace } from '../../utils/aw/paths';
+import { agentRuntimeId } from '../../utils/aw/runtimes';
 import { loadRegistry, loadState } from '../../utils/aw/store';
 import { parseArgs } from '../../utils/aw/workspace';
 
@@ -42,6 +43,7 @@ export default async function taskList(args: string[] = []): Promise<void> {
           : (st.lastState ?? 'unknown');
       return {
         ...agent,
+        runtime: agentRuntimeId(agent),
         state: agentState,
         alive,
         pending,
@@ -61,6 +63,7 @@ export default async function taskList(args: string[] = []): Promise<void> {
       hiddenGoneCount: includeGone ? 0 : gone.length,
       agents: visible.map((row) => ({
         agentId: row.agentId,
+        runtime: row.runtime,
         project: row.project,
         version: row.version,
         repoId: row.repoId || null,
@@ -96,13 +99,14 @@ export default async function taskList(args: string[] = []): Promise<void> {
   }
 
   const table = new Table({
-    head: ['AGENT', '角色', '状态', '重试', '检查', '父 Agent', 'iTerm', 'Thread'],
+    head: ['AGENT', '角色', 'Runtime', '状态', '重试', '检查', '父 Agent', 'iTerm', 'Session'],
     style: { head: ['cyan', 'bold'], border: ['gray'] },
   });
   for (const row of visible) {
     table.push([
       row.agentId,
       AGENT_ROLE_LABELS[row.role] ?? row.role,
+      row.runtime,
       row.state,
       `${row.retryCountTurn}/${row.dailyCount}`,
       formatTime(row.lastCheckAt),
@@ -115,7 +119,7 @@ export default async function taskList(args: string[] = []): Promise<void> {
   if (visible.some((row) => row.pending)) {
     console.log(
       pc.dim(
-        '待首次输入：新会话要等第一次输入才产生 Codex thread，在对应分屏发送第一条消息后会自动绑定（无需手动 bind）。',
+        '待首次输入：新会话要等第一次输入才产生会话 ID（Codex 为 thread），在对应分屏发送第一条消息后会自动绑定（无需手动 bind）。',
       ),
     );
   }

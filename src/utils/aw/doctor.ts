@@ -5,7 +5,7 @@ import { agentIdFor, parseProjectEntries } from './agents';
 import { listItermSessions } from './iterm';
 import { isWatchdogLoaded } from './launchd';
 import { awRuntimeDir, projectDir, projectsDir, projectsRecordDir, versionDir } from './paths';
-import { findRollout } from './rollout';
+import { findRuntime, normalizeRuntimeId } from './runtimes';
 import { listProjectRecords, loadRegistry } from './store';
 import { AgentRecord } from './types';
 import { getWorktreeState, isPathInsideWorktreeRoot, samePath } from './worktree';
@@ -207,6 +207,13 @@ export function buildDoctorReport(deps: DoctorDeps): DoctorReport {
         }
       }
       for (const [key, entry] of Object.entries(entries)) {
+        if (!findRuntime(entry.runtime)) {
+          push(
+            `task_runtime:${task.version}/${key}`,
+            'error',
+            `未知 Agent runtime：${entry.runtime}`,
+          );
+        }
         const entryPlan = repoPlans.find((plan) => plan.repoId === entry.repoId);
         if (entry.role !== 'main' && entryPlan?.cleanedAt) continue;
         if (!entry.cwd) {
@@ -303,6 +310,11 @@ export function buildDoctorReport(deps: DoctorDeps): DoctorReport {
         }
       }
     }
+    const runtimeId = normalizeRuntimeId(agent.runtime);
+    const adapter = findRuntime(runtimeId);
+    if (!adapter) {
+      push(`agent_runtime:${agent.agentId}`, 'error', `未知 Agent runtime：${runtimeId}`);
+    }
     if (!agent.threadId) {
       const alive = Boolean(
         agent.sessionUuid && sessions?.some((s) => s.uuid === agent.sessionUuid),
@@ -311,11 +323,15 @@ export function buildDoctorReport(deps: DoctorDeps): DoctorReport {
         `agent_thread:${agent.agentId}`,
         'warn',
         alive
-          ? '新会话尚未产生 thread（在分屏发送第一条消息后会自动绑定）'
-          : '尚未 cli aw bind 绑定 thread',
+          ? '新会话尚未产生会话 ID（在分屏发送第一条消息后会自动绑定）'
+          : '尚未 cli aw bind 绑定会话',
       );
-    } else if (!findRollout(agent.threadId)) {
-      push(`agent_rollout:${agent.agentId}`, 'warn', `找不到 thread rollout：${agent.threadId}`);
+    } else if (adapter && !adapter.hasSessionEvidence(agent.threadId)) {
+      push(
+        `agent_session_evidence:${agent.agentId}`,
+        'warn',
+        `找不到 ${adapter.label} 会话证据：${agent.threadId}`,
+      );
     }
 
     const expectedParent =

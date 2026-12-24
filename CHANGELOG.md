@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.2.18] - 2026-12-24
+
+### 架构优化
+
+- **aw runtime**: 新增 Agent runtime 适配层 `src/utils/aw/runtimes.ts`：启动/恢复命令、进程识别、会话识别与自动补绑、巡检与完成判断、续跑 prompt、429 发送、会话证据检查收拢到 `RuntimeAdapter` 注册表；公共层继续负责 iTerm 分屏、worktree、registry、合并清理与状态聚合。第一阶段仅注册 `codex`，不改动 macOS / iTerm2 / worktree / 任务编排
+- **aw task runtime**: `TaskRecord` 新增 `mainRuntime` / `subRuntime`，`RepoPlan` / `AgentRecord` / `PaneRecord` 新增 `runtime`；`task new` 选择主 / 子 Agent 默认 runtime 并支持逐仓库覆盖（只有一个可用 runtime 时不询问），`task add` 继承任务子 Agent runtime 并支持新仓库覆盖，`task open` 只恢复已保存 runtime、不重新询问；旧数据缺 runtime 一律按 `codex`
+- **aw 启动与等待**: 启动命令导出 `AW_AGENT_ID`，`task wait` 优先按它识别主 Agent（兼容各 runtime 会话环境变量与 cwd）；runtime 自带 429 重试时 watchdog 跳过（`runtime_handles_retries`）；未注册 runtime 巡检返回 `unknown`、`doctor` 报 `agent_runtime` 错误
+- **aw agents.md**: `## 项目` 会话字段支持 `<runtime> session`（Codex 兼容旧 `codex cli session`）；`status` / `task list` / JSON 输出补充 `runtime` 字段；模板与帮助文本改为 runtime 通用表述
+
+### 文档
+
+- README、aw 帮助文本与版本模板同步 runtime 抽象说明
+
 ## [1.2.17] - 2026-12-24
 
 ### BUG 修复
