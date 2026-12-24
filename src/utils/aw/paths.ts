@@ -35,6 +35,16 @@ export function lockPath(home: string = homeDir()): string {
   return path.join(awRuntimeDir(home), 'lock');
 }
 
+/** 短锁：避免多个进程同时按 cwd 补绑（registry / AGENTS.md 都是读改写）。 */
+export function bindLockPath(home: string = homeDir()): string {
+  return path.join(awRuntimeDir(home), 'bind.lock');
+}
+
+/** 长锁：后台监听进程互斥，避免一次拉起多个 bind-watch。 */
+export function bindWatchLockPath(home: string = homeDir()): string {
+  return path.join(awRuntimeDir(home), 'bind-watch.lock');
+}
+
 export function logsDir(home: string = homeDir()): string {
   return path.join(awRuntimeDir(home), 'logs');
 }

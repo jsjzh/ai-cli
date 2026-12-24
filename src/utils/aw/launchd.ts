@@ -54,14 +54,19 @@ export function isWatchdogLoaded(): boolean {
   }
 }
 
-export function watchdogProgramArguments(): string[] {
+/** 用当前 cli 入口路径拼一条可后台执行的命令（node <entry> ...args）。 */
+export function cliProgramArguments(...args: string[]): string[] {
   let entry = path.resolve(process.argv[1] ?? '');
   try {
     entry = fs.realpathSync(entry);
   } catch {
     // 保持解析前路径
   }
-  return [process.execPath, entry, 'aw', 'check'];
+  return [process.execPath, entry, ...args];
+}
+
+export function watchdogProgramArguments(): string[] {
+  return cliProgramArguments('aw', 'check');
 }
 
 export function startWatchdog(): { plistFile: string } {

@@ -304,7 +304,16 @@ export function buildDoctorReport(deps: DoctorDeps): DoctorReport {
       }
     }
     if (!agent.threadId) {
-      push(`agent_thread:${agent.agentId}`, 'warn', '尚未 cli aw bind 绑定 thread');
+      const alive = Boolean(
+        agent.sessionUuid && sessions?.some((s) => s.uuid === agent.sessionUuid),
+      );
+      push(
+        `agent_thread:${agent.agentId}`,
+        'warn',
+        alive
+          ? '新会话尚未产生 thread（在分屏发送第一条消息后会自动绑定）'
+          : '尚未 cli aw bind 绑定 thread',
+      );
     } else if (!findRollout(agent.threadId)) {
       push(`agent_rollout:${agent.agentId}`, 'warn', `找不到 thread rollout：${agent.threadId}`);
     }

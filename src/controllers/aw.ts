@@ -1,5 +1,6 @@
 import inquirer from 'inquirer';
 import bind from '../services/aw/bind';
+import bindWatch from '../services/aw/bind-watch';
 import check from '../services/aw/check';
 import config from '../services/aw/config';
 import doctor from '../services/aw/doctor';
@@ -37,6 +38,7 @@ export const AW_HELP = `Agent Workspace 任务编排（aw）:
 内部命令（由工具/会话自动调用）:
   pane                  记录当前 iTerm2 session UUID 与 tty
   bind                  手动绑定当前 Codex thread 到 agent（新会话通常已自动补绑，作为兜底）
+  bind-watch            后台轮询补绑新会话的 Codex thread（task new / open / add 拉起后自动启动）
   check [--dry-run]     巡检在册 Agent（launchd 定时调用；巡检前会按 cwd 自动补绑）
 
 示例:
@@ -225,6 +227,9 @@ export default async function awController(args: string[] = []): Promise<void> {
       return;
     case 'bind':
       await bind(rest);
+      return;
+    case 'bind-watch':
+      await bindWatch(rest);
       return;
     case 'check':
       await check(rest);

@@ -1,8 +1,8 @@
 import fs from 'fs';
 import { updateAgentsThread } from './agents';
-import { expandHome, versionDir } from './paths';
+import { bindLockPath, expandHome, versionDir } from './paths';
 import { findThreadByCwd } from './rollout';
-import { loadRegistry, logEvent, upsertAgent } from './store';
+import { acquirePathLock, loadRegistry, logEvent, releasePathLock, upsertAgent } from './store';
 
 export interface ReconcileOptions {
   /** workspace 路径；提供后会同时回填版本 AGENTS.md 的 codex cli session。 */
@@ -27,11 +27,35 @@ export function hasUnboundAgents(home?: string): boolean {
   return Object.values(loadRegistry(home).agents).some((agent) => !agent.threadId);
 }
 
+/** 仍在等待 Codex thread 落库的 Agent（存活但未绑定）；用于决定 bind-watch 是否继续等。 */
+export function pendingBindAgents(
+  options: { home?: string; liveSessions?: Set<string> | null } = {},
+): string[] {
+  return Object.values(loadRegistry(options.home).agents)
+    .filter((agent) => !agent.threadId)
+    .filter(
+      (agent) =>
+        !options.liveSessions || !agent.sessionUuid || options.liveSessions.has(agent.sessionUuid),
+    )
+    .map((agent) => agent.agentId);
+}
+
 /**
  * 为还没绑定 threadId 的 Agent 按 cwd 反查 Codex thread 并自动补绑。
  * 只接受唯一命中且未被其他 Agent 占用的 thread；无法确定时不做任何猜测。
  */
 export function reconcileBindings(options: ReconcileOptions = {}): ReconcileResult[] {
+  // registry / AGENTS.md 都是读改写：拿不到锁说明别的进程正在补绑，交给它即可。
+  const lockFile = bindLockPath(options.home);
+  if (!acquirePathLock(lockFile, CREATED_AT_SLACK_SECONDS + 60)) return [];
+  try {
+    return reconcileBindingsLocked(options);
+  } finally {
+    releasePathLock(lockFile);
+  }
+}
+
+function reconcileBindingsLocked(options: ReconcileOptions): ReconcileResult[] {
   const registry = loadRegistry(options.home);
   const lookup =
     options.findThreadByCwd ??

@@ -13,16 +13,18 @@ import {
 import { buildDoctorReport } from '../src/utils/aw/doctor';
 import { createSplitScript, createTabScript, paneLayoutBody } from '../src/utils/aw/iterm';
 import { buildPlist } from '../src/utils/aw/launchd';
-import { reconcileBindings } from '../src/utils/aw/bind-auto';
+import { pendingBindAgents, reconcileBindings } from '../src/utils/aw/bind-auto';
 import { findThreadByCwd, summarizeRollout } from '../src/utils/aw/rollout';
 import { classifyScreen } from '../src/utils/aw/screen';
 import { shellQuote } from '../src/utils/aw/shell';
-import { registryPath } from '../src/utils/aw/paths';
+import { bindLockPath, registryPath } from '../src/utils/aw/paths';
 import {
+  acquirePathLock,
   listPanes,
   loadProjectRecord,
   loadRegistry,
   loadState,
+  releasePathLock,
   savePane,
   saveProjectRecord,
   saveRegistry,
@@ -1851,5 +1853,55 @@ describe('aw auto bind by cwd', () => {
     expect(bound).toEqual([]);
     expect(loadRegistry(home).agents.live.threadId).toBe('');
     expect(loadRegistry(home).agents.dead.threadId).toBe('');
+  });
+
+  it('keeps only live unbound agents in the pending bind list', () => {
+    const home = makeTempDir('aw-home-');
+    writeJsonFile(registryPath(home), {
+      version: 1,
+      agents: {
+        live: { agentId: 'live', sessionUuid: 'S1', threadId: '', cwd: '/w/live' },
+        dead: { agentId: 'dead', sessionUuid: 'S2', threadId: '', cwd: '/w/dead' },
+        bound: { agentId: 'bound', sessionUuid: 'S3', threadId: THREAD_A, cwd: '/w/bound' },
+      },
+    });
+
+    expect(pendingBindAgents({ home, liveSessions: new Set(['S1', 'S3']) })).toEqual(['live']);
+    expect(pendingBindAgents({ home }).sort()).toEqual(['dead', 'live']);
+  });
+
+  it('skips reconcile while another live process holds the bind lock', () => {
+    const home = makeTempDir('aw-home-');
+    const cwd = makeTempDir('aw-worktree-lock-');
+    writeJsonFile(registryPath(home), {
+      version: 1,
+      agents: {
+        demo: {
+          agentId: 'demo',
+          project: 'demo',
+          version: '1.0.0',
+          repoId: 'web-demo',
+          role: 'frontend',
+          cwd,
+          parentId: null,
+          sessionUuid: 'S1',
+          tty: 'ttys001',
+          threadId: '',
+          branch: 'aw-version/1.0.0',
+          registeredAt: 4000,
+          updatedAt: 0,
+        },
+      },
+    });
+
+    expect(acquirePathLock(bindLockPath(home))).toBe(true);
+    try {
+      expect(reconcileBindings({ home, findThreadByCwd: () => THREAD_A })).toEqual([]);
+    } finally {
+      releasePathLock(bindLockPath(home));
+    }
+    expect(reconcileBindings({ home, findThreadByCwd: () => THREAD_A })).toEqual([
+      { agentId: 'demo', threadId: THREAD_A },
+    ]);
   });
 });

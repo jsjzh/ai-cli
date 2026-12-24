@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.14] - 2026-12-24
+
+### BUG 修复
+
+- **aw bind**: 修复新拉起的 Codex 会话在发送第一条消息前不会产生持久化 thread，导致 `task open` 后主 Agent 一直显示未 bind 的问题；`task new` / `task open` / `task add` 现在会后台启动 `bind-watch`，首次输入产生 thread 后按 cwd 自动补绑，绑完自动退出
+- **aw task list / status / doctor**: 存活但尚未产生 thread 的会话显示为「待首次输入」/ `awaiting_input`，不再误报为 bind 失败；补绑读写增加进程锁，避免后台监听、巡检和手动命令并发覆盖 registry 与 AGENTS.md
+
 ## [1.2.13] - 2026-12-24
 
 ### 功能补全

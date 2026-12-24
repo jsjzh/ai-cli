@@ -4,6 +4,7 @@ import inquirer from 'inquirer';
 import pc from 'picocolors';
 import { agentIdFor, parseProjectEntries, syncProjectSectionsFile } from '../../utils/aw/agents';
 import { reconcileLaunched } from '../../utils/aw/bind-auto';
+import { spawnBindWatcher } from '../../utils/aw/bind-watch';
 import { liveSessionUuids } from '../../utils/aw/iterm';
 import { launchWithScript, splitScriptFor } from '../../utils/aw/launch';
 import { versionDir } from '../../utils/aw/paths';
@@ -257,8 +258,13 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
         console.log(pc.green(`✔ 已自动绑定 ${bound[0].agentId} → ${bound[0].threadId}`));
       }
       if (unbound.length > 0) {
+        const watching = spawnBindWatcher();
         console.log(
-          pc.dim('  新会话的 thread 落库后会自动补绑（cli aw task list / aw check 时核对）。'),
+          pc.dim(
+            watching
+              ? '  新会话发送第一条消息后会自动补绑（后台监听已启动）。'
+              : '  新会话发送第一条消息后，执行 cli aw task list 会自动补绑。',
+          ),
         );
       }
     }

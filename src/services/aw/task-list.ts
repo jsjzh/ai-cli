@@ -31,11 +31,18 @@ export default async function taskList(args: string[] = []): Promise<void> {
     .map((agent) => {
       const st = state.agents[agent.agentId] ?? {};
       const alive = live ? live.has(agent.sessionUuid) : true;
-      const agentState = alive ? (st.lastState ?? 'unknown') : 'session_gone';
+      // 新会话要等用户第一次输入才产生 Codex thread，此时不是异常，是等待补绑。
+      const pending = alive && !agent.threadId;
+      const agentState = !alive
+        ? 'session_gone'
+        : pending
+          ? 'awaiting_input'
+          : (st.lastState ?? 'unknown');
       return {
         ...agent,
         state: agentState,
         alive,
+        pending,
         retry: `${st.retryCountTurn ?? 0}/${st.dailyCount ?? 0}`,
         lastCheck: formatTime(st.lastCheckAt),
       };
@@ -66,10 +73,17 @@ export default async function taskList(args: string[] = []): Promise<void> {
       row.lastCheck,
       row.parentId ?? '-',
       row.sessionUuid || '-',
-      row.threadId || '未 bind',
+      row.threadId || (row.pending ? '待首次输入' : '未 bind'),
     ]);
   }
   console.log(table.toString());
+  if (visible.some((row) => row.pending)) {
+    console.log(
+      pc.dim(
+        '待首次输入：新会话要等第一次输入才产生 Codex thread，在对应分屏发送第一条消息后会自动绑定（无需手动 bind）。',
+      ),
+    );
+  }
   if (gone.length > 0 && !includeGone) {
     console.log(
       pc.dim(`已隐藏 ${gone.length} 个会话已关闭的 Agent，可用 cli aw task list --all 查看。`),

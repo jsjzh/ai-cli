@@ -4,6 +4,7 @@ import inquirer from 'inquirer';
 import pc from 'picocolors';
 import { syncProjectSectionsFile } from '../../utils/aw/agents';
 import { reconcileLaunched } from '../../utils/aw/bind-auto';
+import { spawnBindWatcher } from '../../utils/aw/bind-watch';
 import { liveSessionUuids } from '../../utils/aw/iterm';
 import { isWatchdogLoaded } from '../../utils/aw/launchd';
 import { launchWithScript, newTabScriptFor } from '../../utils/aw/launch';
@@ -254,9 +255,12 @@ export default async function taskNew(): Promise<void> {
       for (const item of bound) console.log(pc.dim(`  - ${item.agentId} → ${item.threadId}`));
     }
     if (unbound.length > 0) {
+      const watching = spawnBindWatcher();
       console.log(
         pc.dim(
-          '\n新会话的 thread 落库后会自动补绑（执行 cli aw task list / aw check 时核对）；也可在对应 Codex 里执行 cli aw bind 作为兜底。',
+          watching
+            ? '\n新会话要等第一次输入才会产生 Codex thread：在对应分屏发送第一条消息后会自动补绑（后台监听已启动，无需手动 bind）。'
+            : '\n新会话要等第一次输入才会产生 Codex thread：在对应分屏发送第一条消息后，执行 cli aw task list 会自动补绑；也可 cli aw bind 兜底。',
         ),
       );
     }

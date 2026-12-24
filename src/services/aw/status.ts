@@ -223,13 +223,20 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
       AGENT_ROLE_LABELS[agent.role] ?? agent.role,
       agentState,
       aliveLabel,
-      agent.bound ? agent.threadId : '未 bind',
+      agent.bound ? agent.threadId : agent.alive === true ? '待首次输入' : '未 bind',
       agent.sessionUuid || '-',
       agent.cwd || '-',
       agent.branch || '-',
     ]);
   }
   console.log(agentTable.toString());
+  if (agents.some((agent) => !agent.bound && agent.alive === true)) {
+    console.log(
+      pc.dim(
+        '待首次输入：新会话要等第一次输入才产生 Codex thread，发送后会自动绑定（无需手动 bind）。',
+      ),
+    );
+  }
 }
 
 export default async function status(args: string[] = []): Promise<void> {

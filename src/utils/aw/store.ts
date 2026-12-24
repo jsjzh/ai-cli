@@ -196,12 +196,24 @@ export function logEvent(event: string, fields: Record<string, unknown> = {}, ho
   }
 }
 
-export function acquireLock(home: string = homeDir(), staleSeconds = 120): boolean {
-  ensureRuntime(home);
-  const file = lockPath(home);
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+/** 文件锁：持有者进程已退出或锁超时都会被接管，避免残留锁卡住后续命令。 */
+export function acquirePathLock(file: string, staleSeconds = 120): boolean {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   try {
     const stat = fs.statSync(file);
-    if (Date.now() - stat.mtimeMs > staleSeconds * 1000) {
+    const pid = Number(fs.readFileSync(file, 'utf8').trim());
+    const stale = Date.now() - stat.mtimeMs > staleSeconds * 1000;
+    if (stale || !isProcessAlive(pid)) {
       fs.unlinkSync(file);
     }
   } catch {
@@ -217,12 +229,21 @@ export function acquireLock(home: string = homeDir(), staleSeconds = 120): boole
   }
 }
 
-export function releaseLock(home: string = homeDir()): void {
+export function releasePathLock(file: string): void {
   try {
-    fs.unlinkSync(lockPath(home));
+    fs.unlinkSync(file);
   } catch {
     // ignore
   }
+}
+
+export function acquireLock(home: string = homeDir(), staleSeconds = 120): boolean {
+  ensureRuntime(home);
+  return acquirePathLock(lockPath(home), staleSeconds);
+}
+
+export function releaseLock(home: string = homeDir()): void {
+  releasePathLock(lockPath(home));
 }
 
 export function normalizeProjectRecord(raw: unknown): ProjectRecord | null {
