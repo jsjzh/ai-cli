@@ -14,6 +14,26 @@ export function escapeAppleScript(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
+/** 生成可安全嵌入 AppleScript 的字符串表达式，控制字符使用 character id。 */
+export function appleScriptString(value: string): string {
+  const chunks: string[] = [];
+  let buffer = '';
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code < 0x20) {
+      if (buffer) {
+        chunks.push(JSON.stringify(buffer));
+        buffer = '';
+      }
+      chunks.push(`(character id ${code})`);
+    } else {
+      buffer += ch;
+    }
+  }
+  if (buffer) chunks.push(JSON.stringify(buffer));
+  return chunks.length > 0 ? chunks.join(' & ') : '""';
+}
+
 export function currentItermSessionUuid(): string {
   const raw = process.env.ITERM_SESSION_ID ?? '';
   return raw.split(':').pop()?.trim() ?? '';
@@ -86,17 +106,30 @@ end tell
   }
 }
 
-export function sendText(uuid: string, text: string): boolean {
+export function buildSendTextScript(uuid: string, text: string): string {
   const safe = assertSafeUuid(uuid);
-  const script = `
+  const chars = [...text];
+  const controlOnly = chars.length > 0 && chars.every((ch) => (ch.codePointAt(0) ?? 0) < 0x20);
+  const submit = controlOnly
+    ? ''
+    : '          delay 0.3\n          tell s to write text "" newline yes';
+  return `
 set hits to 0
 tell application "iTerm"
   repeat with w in windows
     repeat with t in tabs of w
       repeat with s in sessions of t
+        if id of s is "${safe}" then set hits to hits + 1
+      end repeat
+    end repeat
+  end repeat
+  if hits is not 1 then return hits
+  repeat with w in windows
+    repeat with t in tabs of w
+      repeat with s in sessions of t
         if id of s is "${safe}" then
-          set hits to hits + 1
-          tell s to write text ${JSON.stringify(text)} newline yes
+          tell s to write text ${appleScriptString(text)}
+${submit}
         end if
       end repeat
     end repeat
@@ -104,6 +137,10 @@ tell application "iTerm"
 end tell
 return hits
 `;
+}
+
+export function sendText(uuid: string, text: string): boolean {
+  const script = buildSendTextScript(uuid, text);
   try {
     return osascript(script).trim() === '1';
   } catch {

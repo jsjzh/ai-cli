@@ -12,7 +12,12 @@ import {
 } from '../src/utils/aw/agents';
 import { buildDoctorReport } from '../src/utils/aw/doctor';
 import { AW_JSON_SCHEMA_VERSION } from '../src/utils/aw/json';
-import { createSplitScript, createTabScript, paneLayoutBody } from '../src/utils/aw/iterm';
+import {
+  buildSendTextScript,
+  createSplitScript,
+  createTabScript,
+  paneLayoutBody,
+} from '../src/utils/aw/iterm';
 import { buildPlist } from '../src/utils/aw/launchd';
 import { pendingBindAgents, reconcileBindings } from '../src/utils/aw/bind-auto';
 import { findThreadByCwd, summarizeRollout } from '../src/utils/aw/rollout';
@@ -1661,6 +1666,17 @@ describe('aw iTerm layout and launchd plist', () => {
     expect(createTabScript(0)).toBeNull();
     expect(createTabScript(2)).toContain('create tab');
     expect(createSplitScript('EEBE6EF0-C2B7-456E-9722-FA4BE458A219')).toContain('split vertically');
+  });
+
+  it('submits Codex TUI text with a separate newline', () => {
+    const uuid = 'EEBE6EF0-C2B7-456E-9722-FA4BE458A219';
+    const script = buildSendTextScript(uuid, '收到 "任务"\n第二行');
+    expect(script).toContain(
+      'tell s to write text "收到 \\"任务\\"" & (character id 10) & "第二行"',
+    );
+    expect(script).toContain('delay 0.3');
+    expect(script).toContain('tell s to write text "" newline yes');
+    expect(script).not.toContain('第二行" newline yes');
   });
 
   it('builds a launchd plist', () => {

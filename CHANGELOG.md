@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.17] - 2026-12-24
+
+### BUG 修复
+
+- **aw iTerm**: 修复向 Codex TUI 发送任务文本时只填输入框、不提交的问题：先 `write text "..."` 写入内容，`delay 0.3` 后单独发送 `write text "" newline yes` 回车；`write text "..." newline yes` 的尾随换行会被 bracketed paste 当作粘贴内容，无法触发提交。同步更新 README 与版本模板的 iTerm2 协作规范
+
 ## [1.2.16] - 2026-12-24
 
 ### 功能补全
