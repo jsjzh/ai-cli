@@ -127,8 +127,7 @@ export function buildDoctorReport(deps: DoctorDeps): DoctorReport {
         continue;
       }
       const entries = parseProjectEntries(fs.readFileSync(agentsFile, 'utf8'));
-      const multi = task.repos.length > 1;
-      const expected = [...(multi ? ['main'] : []), ...task.repos];
+      const expected = ['main', ...task.repos];
       const actual = Object.keys(entries);
       const repoPlans = task.repoPlans ?? [];
 
@@ -207,9 +206,6 @@ export function buildDoctorReport(deps: DoctorDeps): DoctorReport {
           );
         }
       }
-      if (!multi && actual.includes('main')) {
-        push(`task_main:${task.version}`, 'warn', '单仓库版本不应有主 Agent 小节');
-      }
       for (const [key, entry] of Object.entries(entries)) {
         const entryPlan = repoPlans.find((plan) => plan.repoId === entry.repoId);
         if (entry.role !== 'main' && entryPlan?.cleanedAt) continue;
@@ -217,6 +213,12 @@ export function buildDoctorReport(deps: DoctorDeps): DoctorReport {
           push(`task_cwd:${task.version}/${key}`, 'warn', '项目目录为空');
         } else if (!fs.existsSync(entry.cwd)) {
           push(`task_cwd:${task.version}/${key}`, 'error', `项目目录不存在：${entry.cwd}`);
+        } else if (entry.role === 'main' && !samePath(entry.cwd, vdir)) {
+          push(
+            `task_main_cwd:${task.version}`,
+            'warn',
+            `主 Agent 目录 ${entry.cwd} 与版本目录 ${vdir} 不一致`,
+          );
         } else if (
           entryPlan &&
           entry.role !== 'main' &&
@@ -307,10 +309,8 @@ export function buildDoctorReport(deps: DoctorDeps): DoctorReport {
       push(`agent_rollout:${agent.agentId}`, 'warn', `找不到 thread rollout：${agent.threadId}`);
     }
 
-    const shouldHaveParent =
+    const expectedParent =
       agent.role === 'main' ? null : agentIdFor(agent.project, agent.version, 'main');
-    const taskMulti = task ? task.repos.length > 1 : false;
-    const expectedParent = agent.role === 'main' || !taskMulti ? null : shouldHaveParent;
     if ((agent.parentId ?? null) !== expectedParent) {
       push(
         `agent_parent:${agent.agentId}`,

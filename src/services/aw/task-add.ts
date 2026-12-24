@@ -5,12 +5,11 @@ import pc from 'picocolors';
 import { agentIdFor, parseProjectEntries, syncProjectSectionsFile } from '../../utils/aw/agents';
 import { reconcileLaunched } from '../../utils/aw/bind-auto';
 import { liveSessionUuids } from '../../utils/aw/iterm';
-import { launchWithScript, newTabScriptFor, splitScriptFor } from '../../utils/aw/launch';
+import { launchWithScript, splitScriptFor } from '../../utils/aw/launch';
 import { versionDir } from '../../utils/aw/paths';
 import { loadRegistry, saveProjectRecord } from '../../utils/aw/store';
 import {
   buildTaskPlans,
-  filterLaunchSections,
   resolveTaskTarget,
   sectionKey,
   sectionsForRepoIds,
@@ -57,6 +56,21 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
     console.log(pc.yellow('该版本已经包含项目里登记的全部仓库。'));
     return;
   }
+
+  const registry = loadRegistry();
+  const live = liveSessionUuids();
+  const mainId = agentIdFor(project.id, task.version, 'main');
+  const mainAgent = registry.agents[mainId];
+  if (!mainAgent || !mainAgent.sessionUuid || !live?.has(mainAgent.sessionUuid)) {
+    console.log(
+      pc.red(
+        `✖ 找不到存活的主 Agent 分屏；旧任务请先执行 cli aw task open ${project.id}/${task.version} 补齐后再 add。`,
+      ),
+    );
+    process.exitCode = 1;
+    return;
+  }
+  const mainAgentSessionUuid = mainAgent.sessionUuid;
 
   const { picked } = await inquirer.prompt([
     {
@@ -171,22 +185,6 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
     return;
   }
 
-  const registry = loadRegistry();
-  const live = liveSessionUuids();
-  let mainAgentSessionUuid = '';
-  if (task.repos.length > 1) {
-    const mainId = agentIdFor(project.id, task.version, 'main');
-    const mainAgent = registry.agents[mainId];
-    if (!mainAgent || !mainAgent.sessionUuid || !live?.has(mainAgent.sessionUuid)) {
-      console.log(
-        pc.red('✖ 找不到存活的主 Agent 分屏；请先执行 cli aw task open 重新拉起后再 add。'),
-      );
-      process.exitCode = 1;
-      return;
-    }
-    mainAgentSessionUuid = mainAgent.sessionUuid;
-  }
-
   const entries = parseProjectEntries(fs.readFileSync(agentsFile, 'utf8'));
   const threadByKey: Record<string, string> = {};
   for (const [key, entry] of Object.entries(entries)) {
@@ -238,52 +236,6 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
     return;
   }
 
-  const isMultiRepo = allRepoIds.length > 1;
-
-  if (beforeRepos.length <= 1) {
-    // 单仓库升级为多仓库：在新建 tab 里重建 main-top（旧 tab 保持不动）
-    const sections = filterLaunchSections(
-      sectionsForRepoIds(project, allRepoIds, dir, allPlans),
-      allPlans,
-    );
-    const plans = buildTaskPlans(project, task.version, dir, sections, {
-      threadIdByKey: threadByKey,
-      isMultiRepo: true,
-    });
-    try {
-      const result = await launchWithScript(plans, newTabScriptFor(plans));
-      console.log(
-        pc.green(`✔ 已升级为多仓库版本，并在新 tab 中拉起 ${result.plans.length} 个分屏`),
-      );
-      for (const plan of result.plans) {
-        console.log(pc.dim(`  - ${plan.agentId}  session=${plan.sessionUuid}  cwd=${plan.cwd}`));
-      }
-      console.log(pc.dim('旧 tab 的分屏不会自动关闭。'));
-      const { bound, unbound } = reconcileLaunched(
-        { workspace, liveSessions: liveSessionUuids() },
-        result.plans,
-      );
-      if (bound.length > 0) {
-        console.log(pc.green(`✔ 已自动绑定 ${bound.length} 个 Codex 会话`));
-        for (const item of bound) console.log(pc.dim(`  - ${item.agentId} → ${item.threadId}`));
-      }
-      if (unbound.length > 0) {
-        console.log(
-          pc.dim('新会话的 thread 落库后会自动补绑（cli aw task list / aw check 时核对）。'),
-        );
-      }
-    } catch (error) {
-      console.log(pc.red(`✖ 启动 iTerm 分屏失败：${getErrorMessage(error)}`));
-      console.log(
-        pc.yellow(
-          `任务与 worktree 已保留，可稍后执行 cli aw task open ${project.id}/${task.version} 重新拉起。`,
-        ),
-      );
-      process.exitCode = 1;
-    }
-    return;
-  }
-
   // 已有 main：在 main 所在 tab 里追加分屏
   const newSections = sectionsForRepoIds(project, newRepoIds, dir, newPlans).filter(
     (section) => section.role !== 'main',
@@ -292,7 +244,6 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
     for (const section of newSections) {
       const [plan] = buildTaskPlans(project, task.version, dir, [section], {
         threadIdByKey: threadByKey,
-        isMultiRepo,
       });
       const result = await launchWithScript([plan], splitScriptFor(mainAgentSessionUuid));
       console.log(

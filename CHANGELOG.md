@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.13] - 2026-12-24
+
+### 功能补全
+
+- **aw task**: 所有任务统一为「主 Agent + 各仓库子 Agent」，单仓库任务不再省略主 Agent；`task new` / `task open` / `task add` 固定使用 main-top 布局，子 Agent 始终挂到主 Agent 下
+- **aw task open**: 旧单仓库任务缺少主 Agent 时自动在新 tab 补齐并尽量恢复原子 Agent thread，旧分屏保留不自动关闭
+- **aw doctor / status**: 缺少主 Agent 改为任务异常；`task add` 始终要求主 Agent 存活，`bind` 与父子关系校验不再区分仓库数量
+
 ## [1.2.12] - 2026-12-24
 
 ### 功能补全

@@ -201,6 +201,13 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
     );
     return;
   }
+  if (!task.doneAt && !agents.some((agent) => agent.role === 'main')) {
+    console.log(
+      pc.yellow(
+        `  ⚠ 主 Agent 尚未登记；执行 cli aw task open ${project.id}/${task.version} 自动补齐。`,
+      ),
+    );
+  }
   const agentTable = new Table({
     head: ['Agent', '角色', '状态', '存活', 'bind', 'iTerm UUID', 'cwd', '分支'],
     style: TABLE_STYLE,

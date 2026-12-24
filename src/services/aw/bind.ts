@@ -71,7 +71,7 @@ export default async function bind(args: string[] = []): Promise<void> {
   if (workspace) {
     const project = loadProjectRecord(workspace, pane.project);
     const task = project?.tasks.find((t) => t.version === pane.version);
-    if (task && task.repos.length > 1 && role !== 'main') {
+    if (task && role !== 'main') {
       parentId = agentIdFor(pane.project, pane.version, 'main');
     }
     if (project && role !== 'main' && !repoId) {

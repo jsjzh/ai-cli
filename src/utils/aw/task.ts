@@ -39,17 +39,14 @@ export function sectionKey(entry: { role: string; repoId?: string }): string {
   return entry.repoId || entry.role;
 }
 
-/** 根据项目记录里的仓库与版本目录生成本次的 agent 小节（多仓库时含 main）。 */
+/** 根据项目记录里的仓库与版本目录生成本次的 agent 小节（始终含 main）。 */
 export function sectionsForRepoIds(
   project: ProjectRecord,
   repoIds: string[],
   versionPath: string,
   repoPlans?: RepoPlan[],
 ): SectionEntry[] {
-  const sections: SectionEntry[] = [];
-  if (repoIds.length > 1) {
-    sections.push({ role: 'main', repoId: '', cwd: versionPath });
-  }
+  const sections: SectionEntry[] = [{ role: 'main', repoId: '', cwd: versionPath }];
   for (const repoId of repoIds) {
     const repo = project.repos.find((r) => r.id === repoId);
     if (!repo) continue;
@@ -79,8 +76,6 @@ export function filterLaunchSections(
 export interface BuildPlanOptions {
   threadIdByKey?: Record<string, string>;
   newSession?: boolean;
-  /** 该版本是否多仓库（多仓库时子 Agent 挂到 main 下）。 */
-  isMultiRepo?: boolean;
 }
 
 export function buildTaskPlans(
@@ -90,7 +85,6 @@ export function buildTaskPlans(
   sections: SectionEntry[],
   options: BuildPlanOptions = {},
 ): LaunchPlan[] {
-  const multiRepo = options.isMultiRepo ?? sections.some((s) => s.role !== 'main');
   const mainAgentId = agentIdFor(project.id, version, 'main');
   return sections.map((section) => {
     const repoId = section.repoId ?? '';
@@ -102,7 +96,7 @@ export function buildTaskPlans(
       repoId,
       role: section.role,
       cwd: section.cwd ?? '',
-      parentId: section.role === 'main' ? null : multiRepo ? mainAgentId : null,
+      parentId: section.role === 'main' ? null : mainAgentId,
       threadId,
       versionDir: versionPath,
     });

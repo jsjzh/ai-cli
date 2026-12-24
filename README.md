@@ -83,7 +83,7 @@ try { execSync('uv sync', { stdio: 'inherit' }); } catch {}
 
 ### aw - Agent Workspace 任务编排
 
-管理 agent-workspace 的目录与仓库元数据；每个版本按仓库创建独立 worktree，并在 iTerm2 当前窗口的 tab 里按布局拉起 Codex 会话（单仓库只起子 Agent；多仓库 main-top：主 Agent 顶部整行，子 Agent 在下）。
+管理 agent-workspace 的目录与仓库元数据；每个版本按仓库创建独立 worktree，并在 iTerm2 当前窗口的 tab 里按 main-top 布局拉起 Codex 会话：主 Agent 固定在顶部整行，各仓库子 Agent 在下。单仓库任务同样是主 Agent + 1 个子 Agent。
 
 | 命令 | 说明 |
 | --- | --- |
@@ -92,8 +92,8 @@ try { execSync('uv sync', { stdio: 'inherit' }); } catch {}
 | `project add` | 给项目登记仓库（路径需为 git 仓库，从本地分支选择默认分支，同一仓库不可重复登记） |
 | `task new` | 选项目 → 输入版本号 → 选仓库与基线分支 → 写目标，创建 `aw-version/<version>` worktree 并拉起 iTerm 分屏 |
 | `task list [--all]` | 列出在册 Agent、父子关系、状态与 bind 情况 |
-| `task open [p/v]` | 在当前 iTerm 窗口新 tab 重新拉起版本分屏（已 bind 的用 `codex resume`；`--force` 覆盖存活会话检查） |
-| `task add [p/v]` | 给已有版本追加仓库（先建 worktree，再并入 main 分屏或重建 main-top） |
+| `task open [p/v]` | 在当前 iTerm 窗口新 tab 按 main-top 重新拉起版本分屏（旧单仓库任务自动补齐主 Agent；已 bind 的用 `codex resume`；`--force` 覆盖存活会话检查） |
+| `task add [p/v]` | 给已有版本追加仓库（先建 worktree，再在存活主 Agent 所在 tab 追加分屏） |
 | `task done [p/v]` | 结束任务：预检存活分屏与工作区 → 把 `aw-version/<version>` 以 `--no-ff` 合入基线分支 → 询问是否推送基线（默认是）→ 二次确认（默认否）→ 删除 worktree 与本地任务分支、注销该任务 Agent；失败可修复后重跑续做 |
 | `task clean [p/v]` | 救援命令：只清理版本 worktree（保留本地分支与版本文档；脏目录需二次确认） |
 | `task wait [p/v]` | 供主 Agent 阻塞等待当前版本的子 Agent：全部完成或出现需要处理的状态后返回；429 继续由 watchdog 处理 |
@@ -105,7 +105,7 @@ try { execSync('uv sync', { stdio: 'inherit' }); } catch {}
 
 - 项目与版本元数据保存在 `<workspace>/.aw/projects/<project>.json`，运行态（registry / state / logs / panes）在 `~/.aw/`。
 - 任务 worktree 固定放在各仓库父目录的 `aw-worktrees/<project>/<version>/<repoId>`，分支固定为 `aw-version/<version>`；所有仓库默认自动 commit + push（写入版本 `AGENTS.md`，cli 不代为执行）。
-- 版本 `AGENTS.md` 的 `## 项目` 小节由 `task new` / `task add` / `bind` 自动维护，记录每个 Agent 的目录、Codex thread 与 iTerm2 session UUID。
+- 每个任务固定有一个主 Agent，仓库数量只决定子 Agent 数量；版本 `AGENTS.md` 始终保留主 Agent 小节，子 Agent 的 parentId 始终指向主 Agent。版本 `AGENTS.md` 的 `## 项目` 小节由 `task new` / `task open` / `task add` / `bind` 自动维护，记录每个 Agent 的目录、Codex thread 与 iTerm2 session UUID。旧单仓库任务执行 `task open` 时会自动补齐主 Agent，并在新 tab 尽量恢复原子 Agent thread。
 - `task wait` 不进入交互菜单，默认按当前 Codex thread 识别主 Agent，也支持显式传入 `<project>/<version>`；`--timeout` 默认 1800 秒，`0` 表示不超时，`--interval` 默认 5 秒。主 Agent 必须等待该命令真正退出（shell 工具返回后台会话时继续等待该会话），不能只启动命令就结束本轮。子 Agent 429 仍只由 watchdog 自动续跑。
 - `task done` 不允许基线分支为 `main` / `master`；必须合并（`git merge --no-ff`），不提供「不合并」选项。多仓库按顺序串行处理，任一仓库合并或推送失败立即停止并保留现场，不回溯已成功收尾的仓库；修复后重跑会跳过已合并/已推送/已清理的步骤。全部成功后写入 `doneAt` / `mergedAt` / `mergeCommit` / `pushedAt` / `cleanedAt`，保留版本目录与 aw 记录，仅删除 worktree、已合并的本地任务分支，并注销该任务的 Agent 登记（不停止全局 429 看护，也不会自动关闭 iTerm 分屏）。`task clean` 仅作为只清 worktree 的救援命令。
 - 429 判定沿用「优先看 rollout 的 task_started/task_complete/turn_aborted 事件 + 屏幕证据」的口径，按退避与日/轮预算自动补发续跑，不检查任务产物。

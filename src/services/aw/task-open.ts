@@ -134,6 +134,7 @@ export default async function taskOpen(args: string[] = []): Promise<void> {
   }
 
   const entries = parseProjectEntries(fs.readFileSync(agentsFile, 'utf8'));
+  const missingMain = !Object.values(entries).some((entry) => entry.role === 'main');
   const threadByKey: Record<string, string> = {};
   for (const [key, entry] of Object.entries(entries)) {
     if (entry.threadId) threadByKey[key] = entry.threadId;
@@ -145,6 +146,13 @@ export default async function taskOpen(args: string[] = []): Promise<void> {
   }
 
   const allSections = sectionsForRepoIds(project, task.repos, dir, task.repoPlans);
+  if (missingMain) {
+    console.log(
+      pc.yellow(
+        '⚠ 检测到旧任务缺少主 Agent，将在新建 tab 中补齐；原有子 Agent 会尽量恢复 thread，旧分屏不会自动关闭。',
+      ),
+    );
+  }
   syncProjectSectionsFile(
     agentsFile,
     allSections.map((section) => ({
@@ -157,10 +165,8 @@ export default async function taskOpen(args: string[] = []): Promise<void> {
   const launchSections = allSections.filter(
     (section) => section.role === 'main' || validRepoIds.includes(section.repoId ?? ''),
   );
-  const isMultiRepo = task.repos.length > 1;
   const plans = buildTaskPlans(project, task.version, dir, launchSections, {
     threadIdByKey: threadByKey,
-    isMultiRepo,
     newSession: Boolean(flags.new),
   });
 

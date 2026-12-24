@@ -195,7 +195,7 @@ function setBlockField(body: string, label: string, value: string): string {
 }
 
 export interface SyncOptions {
-  /** 删除不在 entries 里的角色小节（用于单 repo 去掉模板里的主 Agent 小节）。 */
+  /** 删除不在 entries 里的角色小节（用于清理已移除仓库的过期 Agent 小节）。 */
   pruneMissing?: boolean;
 }
 

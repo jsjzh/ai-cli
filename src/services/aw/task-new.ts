@@ -233,9 +233,7 @@ export default async function taskNew(): Promise<void> {
   }
 
   const sections = sectionsForRepoIds(project, selectedRepoIds, dir, repoPlans);
-  const plans = buildTaskPlans(project, versionValue, dir, sections, {
-    isMultiRepo: selectedRepoIds.length > 1,
-  });
+  const plans = buildTaskPlans(project, versionValue, dir, sections);
   try {
     const result = await launchWithScript(plans, newTabScriptFor(plans));
     console.log(pc.green(`✔ 已在当前 iTerm 窗口新 tab 拉起 ${result.plans.length} 个分屏`));

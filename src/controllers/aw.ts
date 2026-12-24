@@ -24,8 +24,8 @@ export const AW_HELP = `Agent Workspace 任务编排（aw）:
   project add           给项目登记一个仓库（路径 / 角色 / 默认分支）
   task new              选项目 → 输入版本号 → 选仓库与基线分支 → 写目标，创建 worktree 并拉起 iTerm tab 分屏
   task list [--all]     列出在册 Agent 及其父子关系与状态
-  task open [p/v]       重新拉起某个版本的 iTerm tab 分屏（--force 覆盖存活会话检查，--new 强制新会话）
-  task add [p/v]        给已有版本追加仓库（先建 worktree，再并入或重建 main-top 布局）
+  task open [p/v]       重新拉起某个版本的 iTerm tab 分屏（固定 main-top；旧任务补齐主 Agent；--force / --new）
+  task add [p/v]        给已有版本追加仓库（先建 worktree，再在存活主 Agent 所在 tab 追加分屏）
   task done [p/v]       合并任务到基线、推送基线（可选）并清理 worktree/分支、注销 Agent
   task clean [p/v]      救援命令：只清理 worktree（保留本地分支与版本文档）
   task wait [p/v]       阻塞等待子 Agent 结束（供主 Agent 调用；429 交由 watchdog）
@@ -66,7 +66,7 @@ const PROJECT_HELP = `aw project 子命令:
 const TASK_HELP = `aw task 子命令:
   new            新建版本：选项目 → 版本号 → 仓库与基线分支 → 目标；创建 worktree 并拉起分屏
   list [--all]   列出在册 Agent、父子关系与状态
-  open [p/v]     重新拉起版本分屏（已 bind 的 thread 用 codex resume；--force 覆盖存活检查）
+  open [p/v]     重新拉起版本分屏（固定 main-top；旧任务自动补齐主 Agent；已 bind 的 thread 用 codex resume）
   add [p/v]      给已有版本追加仓库（先建 worktree，再并入分屏）
   done [p/v]     合并任务到基线、推送基线（可选）并清理 worktree/分支、注销 Agent
   clean [p/v]    救援命令：只清理 worktree（保留本地分支与版本文档）

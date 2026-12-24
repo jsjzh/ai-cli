@@ -30,7 +30,7 @@ import {
   writeJsonFile,
 } from '../src/utils/aw/store';
 import { applyTaskDone, preflightTaskDone } from '../src/utils/aw/task-done';
-import { filterLaunchSections } from '../src/utils/aw/task';
+import { buildTaskPlans, filterLaunchSections, sectionsForRepoIds } from '../src/utils/aw/task';
 import {
   bootstrapVersionDir,
   projectTemplateRoot,
@@ -207,39 +207,55 @@ describe('aw helpers', () => {
     expect(main).not.toContain('改完代码自动 commit push');
   });
 
-  it('syncs project sections: prune main for single repo and stay idempotent', () => {
-    const base = `# 文档\n\n## 项目\n\n说明\n\n### 主 Agent\n\n1. 项目目录：\n2. codex cli session: TODO\n3. iTerm2 session UUID: 由 \`cli aw pane\` 自动登记\n\n### 其他\n\n1. 备注\n\n## 附录\n`;
-    const single = syncProjectSections(
-      base,
-      [{ role: 'backend', repoId: 'api', cwd: '/repo/api' }],
-      { pruneMissing: true },
-    );
-    expect(single).not.toContain('### 主 Agent');
-    expect(single).toContain('### 后端（api）');
-    expect(single).toContain('### 其他');
-    expect(single).toContain('## 附录');
-    expect(single).toContain('改完代码自动 commit push：是');
-    expect(single).not.toContain('本地端口');
-    expect(
-      syncProjectSections(single, [{ role: 'backend', repoId: 'api', cwd: '/repo/api' }], {
-        pruneMissing: true,
-      }),
-    ).toBe(single);
+  it('syncs project sections and prunes stale agents idempotently', () => {
+    const base = `# 文档\n\n## 项目\n\n说明\n\n### 主 Agent\n\n1. 项目目录：\n2. codex cli session: TODO\n3. iTerm2 session UUID: 由 \`cli aw pane\` 自动登记\n\n### 前端（old-web）\n\n1. 项目目录：/repo/old\n\n### 其他\n\n1. 备注\n\n## 附录\n`;
+    const sections = [
+      { role: 'main' as const, cwd: '/versions/1.0.0' },
+      { role: 'backend' as const, repoId: 'api', cwd: '/repo/api' },
+    ];
+    const synced = syncProjectSections(base, sections, { pruneMissing: true });
+    expect(synced).toContain('### 主 Agent');
+    expect(synced).toContain('项目目录：/versions/1.0.0');
+    expect(synced).toContain('### 后端（api）');
+    expect(synced).not.toContain('### 前端（old-web）');
+    expect(synced).toContain('### 其他');
+    expect(synced).toContain('## 附录');
+    expect(synced).toContain('改完代码自动 commit push：是');
+    expect(synced).not.toContain('本地端口');
+    expect(syncProjectSections(synced, sections, { pruneMissing: true })).toBe(synced);
 
-    const entries = parseProjectEntries(single);
+    const entries = parseProjectEntries(synced);
+    expect(entries.main?.cwd).toBe('/versions/1.0.0');
     expect(entries.api?.cwd).toBe('/repo/api');
+  });
 
-    const multi = syncProjectSections(
-      base,
-      [
-        { role: 'main', cwd: '/versions/1.0.0' },
-        { role: 'backend', repoId: 'api', cwd: '/repo/api' },
-      ],
-      { pruneMissing: true },
-    );
-    expect(multi).toContain('### 主 Agent');
-    expect(multi).toContain('项目目录：/versions/1.0.0');
-    expect(parseProjectEntries(multi).main?.cwd).toBe('/versions/1.0.0');
+  it('always creates a main agent and parents single-repo worktrees to it', () => {
+    const project: ProjectRecord = {
+      schemaVersion: 2,
+      id: 'demo',
+      displayName: 'Demo',
+      description: 'desc',
+      createdAt: '',
+      repos: [makeRepo('api', '/repo/api')],
+      tasks: [],
+    };
+    const sections = sectionsForRepoIds(project, ['api'], '/versions/1.0.0', [
+      {
+        repoId: 'api',
+        baselineBranch: 'stable',
+        branch: 'aw-version/1.0.0',
+        worktreePath: '/worktrees/api',
+        createdAt: '',
+      },
+    ]);
+    expect(sections.map((section) => section.repoId || section.role)).toEqual(['main', 'api']);
+    expect(sections[0].cwd).toBe('/versions/1.0.0');
+    expect(sections[1].cwd).toBe('/worktrees/api');
+
+    const plans = buildTaskPlans(project, '1.0.0', '/versions/1.0.0', sections);
+    expect(plans.map((plan) => plan.role)).toEqual(['main', 'backend']);
+    expect(plans[0].parentId).toBeNull();
+    expect(plans[1].parentId).toBe('demo-1.0.0-main');
   });
 
   it('drops legacy port and service fields when syncing an existing section', () => {
@@ -1192,7 +1208,10 @@ describe('aw doctor worktree checks', () => {
       path.join(dir, 'AGENTS.md'),
       syncProjectSections(
         fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8'),
-        [{ role: 'backend', repoId: 'api', cwd: plan.worktreePath }],
+        [
+          { role: 'main', cwd: dir },
+          { role: 'backend', repoId: 'api', cwd: plan.worktreePath },
+        ],
         { pruneMissing: true },
       ),
     );
@@ -1221,6 +1240,64 @@ describe('aw doctor worktree checks', () => {
     expect(broken.ok).toBe(false);
     expect(broken.checks.find((c) => c.name === 'task_worktree:demo/1.0.0/api')?.status).toBe(
       'error',
+    );
+  });
+
+  it('requires a main agent section for every task', () => {
+    const { workspace, repo, plan } = setupWorkspace();
+    createWorktreesAtomically(new Map([['api', repo]]), [plan]);
+    const agentsFile = path.join(workspace, 'projects', 'demo', 'versions', '1.0.0', 'AGENTS.md');
+    fs.writeFileSync(
+      agentsFile,
+      syncProjectSections(
+        fs.readFileSync(agentsFile, 'utf8'),
+        [{ role: 'backend', repoId: 'api', cwd: plan.worktreePath }],
+        { pruneMissing: true },
+      ),
+    );
+    const report = buildDoctorReport({
+      workspace,
+      sessions: [],
+      launchdLoaded: true,
+      registry: { version: 1, agents: {} },
+    });
+    expect(report.ok).toBe(false);
+    expect(report.checks.find((c) => c.name === 'task_section:1.0.0/main')?.status).toBe('error');
+  });
+
+  it('expects single-repo child agents to be parented to main', () => {
+    const { workspace, repo, plan } = setupWorkspace();
+    createWorktreesAtomically(new Map([['api', repo]]), [plan]);
+    const report = buildDoctorReport({
+      workspace,
+      sessions: [],
+      launchdLoaded: true,
+      registry: {
+        version: 1,
+        agents: {
+          'demo-1.0.0-api': {
+            agentId: 'demo-1.0.0-api',
+            project: 'demo',
+            version: '1.0.0',
+            repoId: 'api',
+            role: 'backend',
+            cwd: plan.worktreePath,
+            parentId: null,
+            sessionUuid: '',
+            tty: '',
+            threadId: '',
+            branch: '',
+            registeredAt: 0,
+            updatedAt: 0,
+          },
+        },
+      },
+    });
+    expect(report.checks.find((c) => c.name === 'agent_parent:demo-1.0.0-api')?.status).toBe(
+      'warn',
+    );
+    expect(report.checks.find((c) => c.name === 'agent_parent:demo-1.0.0-api')?.detail).toContain(
+      'demo-1.0.0-main',
     );
   });
 
@@ -1471,7 +1548,10 @@ describe('aw doctor', () => {
       path.join(dir, 'AGENTS.md'),
       syncProjectSections(
         fs.readFileSync(path.join(dir, 'AGENTS.md'), 'utf8'),
-        [{ role: 'backend', repoId: 'api', cwd: repo }],
+        [
+          { role: 'main', cwd: dir },
+          { role: 'backend', repoId: 'api', cwd: repo },
+        ],
         { pruneMissing: true },
       ),
     );
