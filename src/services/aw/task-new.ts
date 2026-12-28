@@ -2,21 +2,24 @@ import fs from 'fs';
 import path from 'path';
 import inquirer from 'inquirer';
 import pc from 'picocolors';
-import { syncProjectSectionsFile } from '../../utils/aw/agents';
+import { agentIdFor, syncProjectSectionsFile } from '../../utils/aw/agents';
 import { reconcileLaunched } from '../../utils/aw/bind-auto';
 import { spawnBindWatcher } from '../../utils/aw/bind-watch';
-import { liveSessionUuids, sendText } from '../../utils/aw/iterm';
+import { sendAgentMessage } from '../../utils/aw/communication';
+import { liveSessionUuids } from '../../utils/aw/iterm';
 import { isWatchdogLoaded } from '../../utils/aw/launchd';
-import { launchWithScript, newTabScriptFor, waitTuiIdle } from '../../utils/aw/launch';
+import { launchWithScript, newTabScriptFor } from '../../utils/aw/launch';
 import { versionDir } from '../../utils/aw/paths';
 import {
   isoNow,
   listProjectRecords,
   loadProjectRecord,
+  loadRegistry,
   saveProjectRecord,
 } from '../../utils/aw/store';
 import { buildKickoffPrompt, buildTaskPlans, sectionsForRepoIds } from '../../utils/aw/task';
 import { bootstrapVersionDir } from '../../utils/aw/templates';
+import { warmupAgents } from '../../utils/aw/warmup';
 import { chooseRepoRuntimes, chooseRuntimes } from '../../utils/aw/runtime-prompt';
 import { runtimeLabel } from '../../utils/aw/runtimes';
 import { truncateLabel } from '../../utils/aw/text';
@@ -274,7 +277,9 @@ export default async function taskNew(): Promise<void> {
         console.log(pc.green(`✔ 已推送新分支 ${pushed.branch} → ${pushed.remote}`));
       } catch (error) {
         console.log(
-          pc.yellow(`⚠ 推送新分支失败（${plan.repoId}）：${getErrorMessage(error)}（可稍后手动 git push）`),
+          pc.yellow(
+            `⚠ 推送新分支失败（${plan.repoId}）：${getErrorMessage(error)}（可稍后手动 git push）`,
+          ),
         );
       }
     }
@@ -293,7 +298,7 @@ export default async function taskNew(): Promise<void> {
         pc.yellow(`⚠ 以下分屏未在超时时间内检测到对应 runtime 进程：${result.pending.join(', ')}`),
       );
     }
-    const { bound, unbound } = reconcileLaunched(
+    const { bound } = reconcileLaunched(
       { workspace, liveSessions: liveSessionUuids() },
       result.plans,
     );
@@ -301,27 +306,66 @@ export default async function taskNew(): Promise<void> {
       console.log(pc.green(`✔ 已自动绑定 ${bound.length} 个 Agent 会话`));
       for (const item of bound) console.log(pc.dim(`  - ${item.agentId} → ${item.threadId}`));
     }
-    const mainPlan = result.plans.find((plan) => plan.role === 'main');
-    if (mainPlan?.sessionUuid) {
-      const ready = await waitTuiIdle(mainPlan.sessionUuid, mainPlan.runtime);
-      const sent =
-        ready &&
-        sendText(mainPlan.sessionUuid, buildKickoffPrompt(project.id, versionValue, descriptionValue));
-      if (sent) {
-        console.log(pc.green('\u2714 已把版本目标作为第一条消息发给主 Agent，主 Agent 会自行拆分调度'));
+
+    // 新空白子 Agent 串行预热：只读约定文档，不开始实现；失败只告警，不阻断任务创建。
+    const subAgents = Object.values(loadRegistry().agents)
+      .filter(
+        (agent) =>
+          agent.project === project.id && agent.version === versionValue && agent.role !== 'main',
+      )
+      .sort((a, b) => a.agentId.localeCompare(b.agentId));
+    if (subAgents.length > 0) {
+      console.log(pc.cyan('▶ 预热子 Agent（只读 AGENTS.md / README，不开始实现）'));
+      await warmupAgents({
+        workspace,
+        versionDir: dir,
+        agents: subAgents,
+        isNewSession: () => true,
+        onProgress: (message) => console.log(pc.dim(`  ${message}`)),
+        onResult: (warmupResult) => {
+          if (warmupResult.outcome === 'sent') {
+            console.log(pc.green(`✔ ${warmupResult.agentId} 预热消息已送达`));
+          } else if (warmupResult.outcome === 'failed') {
+            console.log(pc.yellow(`⚠ ${warmupResult.agentId} 预热失败：${warmupResult.detail}`));
+          } else {
+            console.log(pc.dim(`  - ${warmupResult.agentId} 跳过预热：${warmupResult.detail}`));
+          }
+        },
+      });
+    }
+
+    // 把版本目标作为第一条消息发给主 Agent（等 TUI 就绪并确认进入新轮次）。
+    const mainAgent = loadRegistry().agents[agentIdFor(project.id, versionValue, 'main')];
+    if (mainAgent) {
+      const kickoff = await sendAgentMessage(
+        mainAgent,
+        buildKickoffPrompt(project.id, versionValue, descriptionValue),
+        {
+          waitForIdle: true,
+          workspace,
+          onProgress: (message) => console.log(pc.dim(`  ${message}`)),
+        },
+      );
+      if (kickoff.status === 'sent') {
+        console.log(pc.green('✔ 已把版本目标作为第一条消息发给主 Agent，主 Agent 会自行拆分调度'));
       } else {
         console.log(
-          pc.yellow('\u26a0 主 Agent 分屏尚未就绪，未自动下发版本目标：请在该分屏手动输入需求开始对话'),
+          pc.yellow(`⚠ 未自动下发版本目标（${kickoff.message}）：请在该分屏手动输入需求开始对话`),
         );
       }
     }
-    if (unbound.length > 0) {
+
+    // 预热后仍未绑定会话 ID 的新会话：后台监听补绑。
+    const stillUnbound = Object.values(loadRegistry().agents).filter(
+      (agent) => agent.project === project.id && agent.version === versionValue && !agent.threadId,
+    );
+    if (stillUnbound.length > 0) {
       const watching = spawnBindWatcher();
       console.log(
         pc.dim(
           watching
-            ? '\n新会话尚未绑定会话 ID：Codex 需在分屏发送第一条消息后才会产生 thread，Qoder CN 启动后即写入 state.json。后台监听已启动，绑定后自动生效（无需手动 bind）。'
-            : '\n新会话尚未绑定会话 ID：Codex 需发送第一条消息后产生 thread，Qoder CN 启动后写入 state.json。稍后执行 cli aw task list 会自动补绑；也可 cli aw bind 兜底。',
+            ? '\n仍有新会话尚未绑定会话 ID：后台监听已启动，绑定后自动生效（无需手动 bind）。'
+            : '\n仍有新会话尚未绑定会话 ID：稍后执行 cli aw task list 会自动补绑；也可 cli aw bind 兜底。',
         ),
       );
     }

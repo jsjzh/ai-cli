@@ -111,14 +111,20 @@ export function buildTaskPlans(
   });
 }
 
-/** task new 拉起后自动发给主 Agent 的第一条消息：版本目标 + 按 AGENTS.md 的主 Agent 流程推进。 */
-export function buildKickoffPrompt(projectId: string, version: string, description: string): string {
+/** task new / task open 拉起新会话后自动发给主 Agent 的第一条消息：版本目标 + 主 Agent 流程。 */
+export function buildKickoffPrompt(
+  projectId: string,
+  version: string,
+  description: string,
+): string {
   const goal = description.trim() || '见版本目录 README / 需求文档';
   return (
-    `${projectId}/${version} 任务已创建，子 Agent 已拉起（cli aw task list --json 可查看会话与绑定状态）。` +
+    `${projectId}/${version} 任务已创建：子 Agent 已拉起并由 aw 自动预热、自动绑定会话 ID` +
+    `（cli aw task list --json 的 phase / warmup / dispatch 可直接看进度，不要读屏、不要手写 AppleScript、不要手动复制 handoff）。` +
     `版本目标：${goal}。` +
-    `请先读当前目录的 AGENTS.md 与 README.md，按主 Agent 流程确认现状并拆分派发子 Agent，` +
-    `下发后用 cli aw task wait ${projectId}/${version} --json 阻塞等待并验收汇报。`
+    `请先读当前目录的 AGENTS.md 与 README.md，按主 Agent 流程确认现状并拆分任务；` +
+    `首次下发用 cli aw task dispatch ${projectId}/${version} <repoId> --brief <任务包 brief.md 路径> --wait --json，` +
+    `下发后用 cli aw task wait ${projectId}/${version} --json 阻塞等待（task wait 只等待已 dispatch 的子 Agent）并验收汇报。`
   );
 }
 

@@ -9,7 +9,7 @@ export interface ParsedArgs {
   flags: Record<string, string | boolean>;
 }
 
-const BOOLEAN_FLAGS = new Set(['json', 'all', 'force', 'new', 'dry-run']);
+const BOOLEAN_FLAGS = new Set(['json', 'all', 'force', 'new', 'dry-run', 'wait', 'require-all']);
 
 export function parseArgs(args: string[]): ParsedArgs {
   const positional: string[] = [];

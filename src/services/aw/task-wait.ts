@@ -2,12 +2,23 @@ import pc from 'picocolors';
 import { getErrorMessage } from '../../utils/exec';
 import { hasUnboundAgents, reconcileBindings } from '../../utils/aw/bind-auto';
 import { listItermSessions, liveSessionUuids } from '../../utils/aw/iterm';
-import { AW_JSON_SCHEMA_VERSION, emitJson } from '../../utils/aw/json';
+import { AW_JSON_SCHEMA_VERSION, dispatchJson, emitJson, warmupJson } from '../../utils/aw/json';
 import { isWatchdogLoaded } from '../../utils/aw/launchd';
 import { sleep } from '../../utils/aw/launch';
+import {
+  advanceAgentLifecycle,
+  AgentPhase,
+  deriveAgentPhase,
+  isWaitableAgent,
+} from '../../utils/aw/phase';
 import { listRuntimes } from '../../utils/aw/runtimes';
-import { loadProjectRecord, loadRegistry, loadWatchdogConfig } from '../../utils/aw/store';
-import { Inspection } from '../../utils/aw/types';
+import {
+  loadProjectRecord,
+  loadRegistry,
+  loadWatchdogConfig,
+  upsertAgent,
+} from '../../utils/aw/store';
+import { AgentRecord, Inspection } from '../../utils/aw/types';
 import {
   WAIT_DEFAULT_INTERVAL_SECONDS,
   WAIT_DEFAULT_TIMEOUT_SECONDS,
@@ -20,7 +31,11 @@ import {
 import { inspectAgent, psTable } from '../../utils/aw/watchdog';
 import { parseArgs, requireWorkspace } from '../../utils/aw/workspace';
 
-type WaitStatus = 'all_completed' | 'attention' | 'timeout' | 'no_agents' | 'error';
+/** 等待期间心跳日志间隔（秒）。 */
+export const WAIT_HEARTBEAT_SECONDS = 30;
+
+type WaitStatus =
+  'all_completed' | 'not_dispatched' | 'attention' | 'timeout' | 'no_agents' | 'error';
 
 interface TargetResolution {
   target: WaitTarget | null;
@@ -28,11 +43,21 @@ interface TargetResolution {
   message?: string;
 }
 
-function printInspections(inspections: Inspection[], watchdogLoaded: boolean): void {
-  for (const inspection of inspections) {
+interface WaitRow {
+  agent: AgentRecord;
+  inspection: Inspection;
+  waitable: boolean;
+  phase: AgentPhase;
+}
+
+function printRows(rows: WaitRow[], watchdogLoaded: boolean): void {
+  for (const row of rows) {
+    const { inspection } = row;
     let suffix = '';
     if (inspection.state === 'aborted_429') {
       suffix = watchdogLoaded ? '（等待 watchdog 续跑）' : '（watchdog 未加载）';
+    } else if (!row.waitable) {
+      suffix = '（尚未派发，不阻断等待）';
     }
     console.log(`  - ${inspection.agentId}: ${inspection.state}${suffix}`);
   }
@@ -109,6 +134,7 @@ export default async function taskWait(args: string[] = []): Promise<void> {
   const workspace = await requireWorkspace();
   const { positional, flags } = parseArgs(args);
   const json = Boolean(flags.json);
+  const requireAll = Boolean(flags['require-all']);
   const rawTarget = positional[0];
   // --json 时 stdout 只输出最终结果对象，进度与提示统一走 stderr。
   const log = (text: string): void => {
@@ -161,9 +187,11 @@ export default async function taskWait(args: string[] = []): Promise<void> {
         target: targetText,
         status: 'no_agents',
         watchdogLoaded,
+        requireAll,
         timeoutSeconds,
         intervalSeconds,
         waitedSeconds: 0,
+        notDispatched: [],
         agents: [],
       });
     } else {
@@ -177,32 +205,59 @@ export default async function taskWait(args: string[] = []): Promise<void> {
   log(pc.cyan(`▶ 等待 ${targetText} 的 ${initialAgents.length} 个子 Agent`));
   log(
     pc.dim(
-      `超时 ${timeoutSeconds > 0 ? `${timeoutSeconds}s` : '不限'}，轮询 ${intervalSeconds}s；429 交由 watchdog 处理`,
+      `超时 ${timeoutSeconds > 0 ? `${timeoutSeconds}s` : '不限'}，轮询 ${intervalSeconds}s；只等待已通过 task dispatch 下发工作的子 Agent${requireAll ? '（--require-all：未下发也会告警）' : ''}；429 交由 watchdog 处理`,
     ),
   );
 
   const cfg = loadWatchdogConfig();
   const lastStates = new Map<string, string>();
   const startedAt = Date.now();
+  let lastHeartbeatAt = startedAt;
   const deadline =
     timeoutSeconds > 0 ? startedAt + timeoutSeconds * 1000 : Number.POSITIVE_INFINITY;
 
-  const emitFinal = (status: WaitStatus, inspections: Inspection[]): void => {
+  const emitFinal = (status: WaitStatus, rows: WaitRow[], notDispatched: string[]): void => {
     if (!json) return;
     emitJson({
       schemaVersion: AW_JSON_SCHEMA_VERSION,
       target: targetText,
       status,
       watchdogLoaded,
+      requireAll,
       timeoutSeconds,
       intervalSeconds,
       waitedSeconds: Math.round((Date.now() - startedAt) / 1000),
-      agents: inspections.map((inspection) => ({
-        agentId: inspection.agentId,
-        runtime: inspection.runtime ?? 'codex',
-        state: inspection.state,
+      notDispatched,
+      agents: rows.map((row) => ({
+        agentId: row.inspection.agentId,
+        runtime: row.inspection.runtime ?? 'codex',
+        state: row.inspection.state,
+        phase: row.phase,
+        warmup: warmupJson(row.agent.warmup),
+        dispatch: dispatchJson(row.agent.dispatch),
       })),
     });
+  };
+
+  const emitError = (code: string, message: string): void => {
+    if (json) {
+      emitJson({
+        schemaVersion: AW_JSON_SCHEMA_VERSION,
+        target: targetText,
+        status: 'error',
+        watchdogLoaded,
+        requireAll,
+        timeoutSeconds,
+        intervalSeconds,
+        waitedSeconds: Math.round((Date.now() - startedAt) / 1000),
+        notDispatched: [],
+        agents: [],
+        error: { code, message },
+      });
+    } else {
+      console.log(pc.red(`✖ ${message}`));
+    }
+    process.exitCode = 1;
   };
 
   for (;;) {
@@ -219,79 +274,123 @@ export default async function taskWait(args: string[] = []): Promise<void> {
     const agents = selectWaitAgents(Object.values(loadRegistry().agents), target);
     if (agents.length === 0) {
       log(pc.yellow('当前没有已登记的子 Agent，停止等待。'));
-      emitFinal('no_agents', []);
+      emitFinal('no_agents', [], []);
       return;
     }
 
-    let inspections: Inspection[];
+    let rows: WaitRow[];
     try {
       const sessions = listItermSessions();
       const psRows = psTable();
       const now = Date.now() / 1000;
-      inspections = agents.map((agent) => inspectAgent(agent, cfg, sessions, psRows, now));
-    } catch (error) {
-      const message = `读取 Agent 状态失败：${getErrorMessage(error)}`;
-      if (json) {
-        emitJson({
-          schemaVersion: AW_JSON_SCHEMA_VERSION,
-          target: targetText,
-          status: 'error',
+      rows = agents.map((initial) => {
+        const inspection = inspectAgent(initial, cfg, sessions, psRows, now);
+        // 把观察到的状态写回 warmup / dispatch（ready / working / completed），让 status / task list 能看到进度。
+        const advanced = advanceAgentLifecycle(initial, inspection.state);
+        const agent = advanced ?? initial;
+        if (advanced) upsertAgent(advanced);
+        const waitable = isWaitableAgent(agent);
+        const phase = deriveAgentPhase({
+          warmup: agent.warmup,
+          dispatch: agent.dispatch,
+          state: inspection.state,
           watchdogLoaded,
-          timeoutSeconds,
-          intervalSeconds,
-          waitedSeconds: Math.round((Date.now() - startedAt) / 1000),
-          agents: [],
-          error: { code: 'inspect_failed', message },
         });
-      } else {
-        console.log(pc.red(`✖ ${message}`));
-      }
-      process.exitCode = 1;
+        return { agent, inspection, waitable, phase };
+      });
+    } catch (error) {
+      emitError('inspect_failed', `读取 Agent 状态失败：${getErrorMessage(error)}`);
       return;
     }
 
-    for (const inspection of inspections) {
-      if (lastStates.get(inspection.agentId) === inspection.state) continue;
-      lastStates.set(inspection.agentId, inspection.state);
+    const notDispatched = rows.filter((row) => !row.waitable).map((row) => row.inspection.agentId);
+    const waitableRows = rows.filter((row) => row.waitable);
+
+    for (const row of rows) {
+      const key = `${row.inspection.agentId}:${row.inspection.state}`;
+      if (lastStates.get(row.inspection.agentId) === key) continue;
+      lastStates.set(row.inspection.agentId, key);
       let suffix = '';
-      if (inspection.state === 'aborted_429') {
+      if (row.inspection.state === 'aborted_429') {
         suffix = watchdogLoaded ? '（等待 watchdog 续跑）' : '（watchdog 未加载）';
+      } else if (!row.waitable) {
+        suffix = '（尚未派发，不阻断等待）';
       }
       log(
-        `${pc.dim(new Date().toLocaleTimeString('zh-CN', { hour12: false }))} ${inspection.agentId}: ${inspection.state}${suffix}`,
+        `${pc.dim(new Date().toLocaleTimeString('zh-CN', { hour12: false }))} ${row.inspection.agentId}: ${row.inspection.state}${suffix}`,
       );
     }
 
-    const decision = decideWait(
-      inspections.map((inspection) => inspection.state),
-      watchdogLoaded,
-    );
+    if (requireAll && notDispatched.length > 0) {
+      process.exitCode = 1;
+      emitFinal('attention', rows, notDispatched);
+      if (!json) {
+        console.log(
+          pc.yellow(
+            `⚠ --require-all：以下子 Agent 尚未通过 task dispatch 下发工作：${notDispatched.join(', ')}`,
+          ),
+        );
+        printRows(rows, watchdogLoaded);
+      }
+      return;
+    }
+
+    if (waitableRows.length === 0) {
+      emitFinal('not_dispatched', rows, notDispatched);
+      if (!json) {
+        console.log(
+          pc.yellow(
+            `子 Agent 尚未通过 task dispatch 下发工作（${notDispatched.join(', ')}）；task wait 只等待已下发的工作，先 dispatch 再等待。`,
+          ),
+        );
+        printRows(rows, watchdogLoaded);
+      }
+      return;
+    }
+
+    const failedDispatch = waitableRows.filter((row) => row.agent.dispatch?.status === 'failed');
+    const decision =
+      failedDispatch.length > 0
+        ? ({ done: true, reason: 'attention' } as const)
+        : decideWait(
+            waitableRows.map((row) => row.inspection.state),
+            watchdogLoaded,
+          );
     if (decision.done) {
       if (decision.reason === 'all_completed') {
-        emitFinal('all_completed', inspections);
+        emitFinal('all_completed', rows, notDispatched);
         if (!json) {
-          console.log(pc.green('✔ 子 Agent 已全部停止，请核对回执、commit、测试和文档。'));
-          printInspections(inspections, watchdogLoaded);
+          console.log(pc.green('✔ 已下发的子 Agent 已全部结束，请核对回执、commit、测试和文档。'));
+          printRows(rows, watchdogLoaded);
         }
         return;
       }
       process.exitCode = 1;
-      emitFinal('attention', inspections);
+      emitFinal('attention', rows, notDispatched);
       if (!json) {
         console.log(pc.yellow('⚠ 子 Agent 状态需要主 Agent 处理：'));
-        printInspections(inspections, watchdogLoaded);
+        printRows(rows, watchdogLoaded);
       }
       return;
     }
 
     if (Date.now() >= deadline) {
       process.exitCode = 1;
-      emitFinal('timeout', inspections);
+      emitFinal('timeout', rows, notDispatched);
       if (!json) {
         console.log(pc.yellow(`⚠ 等待超时（${timeoutSeconds}s），仍有子 Agent 未结束：`));
-        printInspections(inspections, watchdogLoaded);
+        printRows(rows, watchdogLoaded);
       }
       return;
+    }
+
+    if (Date.now() - lastHeartbeatAt >= WAIT_HEARTBEAT_SECONDS * 1000) {
+      lastHeartbeatAt = Date.now();
+      const waited = Math.round((Date.now() - startedAt) / 1000);
+      const summary = rows
+        .map((row) => `${row.inspection.agentId}=${row.inspection.state}/${row.phase}`)
+        .join(', ');
+      log(pc.dim(`[心跳 ${waited}s] ${summary}`));
     }
 
     await sleep(Math.min(intervalSeconds * 1000, Math.max(0, deadline - Date.now())));

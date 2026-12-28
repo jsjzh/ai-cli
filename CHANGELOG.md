@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.2.23] - 2026-12-28
+
+### 功能补全
+
+- **aw task dispatch**: 新增 `cli aw task dispatch <project>/<version> <repoId> --brief <path> [--wait] [--timeout] [--json]`：校验任务/仓库/brief → 复制 `brief.md` 到 `/tmp/<project>-handoff/<version>/<主题>/<repoId>/`（目录 700，创建空 `report.md`，不覆盖已有回执、不复制内部 README）→ 等子 Agent 安全空闲后发送派发 prompt → 确认 rollout 出现新轮次 → 记录 `registry.agents[].dispatch` 并追加派发回执
+- **aw message send**: 新增 `cli aw message send <agentId> (--text <内容> | --file <路径>) [--wait] [--timeout] [--json]`：忙时默认返回 `busy`，`--wait` 等安全空闲；发送后必须确认 rollout `turnId` 变化或 `lastTaskStartedTs` 增大才返回 `sent`（否则 `unconfirmed` / `send_failed` / `wait_timeout`）
+- **aw 子 Agent 自动预热**: `task new` / `task open`（新会话）/ `task add`（新增仓库）拉起新空白子 Agent 后串行发送只读预热消息（读本仓库 `AGENTS.md`、版本目录 `AGENTS.md` 与 `README.md`，不开始实现），状态写入 `warmup`（`pending` / `accepted` / `ready` / `failed`）；失败只告警不阻断；恢复已有 thread 的会话不重复预热；`task open --new` 清掉旧的预热/下发记录
+- **aw 主 Agent kickoff**: `task new` 与 `task open`（主 Agent 新会话）改为用 `sendAgentMessage` 下发版本目标（等 TUI 输入框就绪 + 确认新轮次），并在 prompt 中引导用 `task dispatch` 下发、`task wait` 阻塞等待
+- **aw task wait 对齐 dispatch**: `task wait` 只等待已 `task dispatch` 的子 Agent；有 `warmup` 无 `dispatch` 进入 `notDispatched` 不阻断等待；`--require-all` 时存在未 dispatch 立即 `attention`（退出码 1）；全部未 dispatch 返回 `not_dispatched`（退出码 0）；`--json` 的进度/补绑提示与每 30s 心跳写 stderr，stdout 只输出最终结果对象
+- **aw phase / status / task list**: 新增 `deriveAgentPhase`（`warming` / `not_dispatched` / `working` / `completed` / `attention`），`task list` / `status` / `task wait` 的 `--json` 输出 `phase` / `warmup` / `dispatch`（顶层新增 `watchdogLoaded`），人类表格增加阶段/预热/下发列；没有 `warmup` / `dispatch` 的旧记录保持旧语义
+- **aw task done 清理 handoff**: 成功收尾后清理 `/tmp/<project>-handoff/<version>/`（含空父目录），失败路径保留现场；清理失败只告警，不改变返回值结构
+
+### 架构优化
+
+- **aw 通讯层**: 新增 `src/utils/aw/communication.ts`（发送 + rollout 确认 + 自动补绑）、`handoff.ts`（/tmp handoff 目录）、`phase.ts`（阶段推导）、`warmup.ts`（预热），`task new` / `task open` / `task add` 不再直接操作屏幕/发送文本
+- **aw 模板引导**: `bootstrapVersionDir` 注入的引导改为围绕自动预热/自动绑定、`task dispatch` 下发、`task wait` 只等已下发工作、`message send` 发消息；旧引导行就地替换，不再重复注入
+- **aw 参数解析**: `parseArgs` 的布尔 flag 新增 `wait` / `require-all`
+
+### 文档
+
+- README 新增 `task dispatch` / `message send` 命令说明、`task wait --require-all` 与 `not_dispatched` 语义、预热与 handoff 约定、`phase` / `warmup` / `dispatch` JSON 字段说明
+
 ## [1.2.22] - 2026-12-24
 
 ### 功能补全

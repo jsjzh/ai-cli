@@ -1,5 +1,5 @@
 import { projectDir, projectRecordPath } from './paths';
-import { ProjectRecord, RepoRecord, TaskRecord } from './types';
+import { AgentDispatch, AgentWarmup, ProjectRecord, RepoRecord, TaskRecord } from './types';
 
 /** 只读命令 --json 输出的协议版本；字段只增不改，破坏性调整时递增。 */
 export const AW_JSON_SCHEMA_VERSION = 1;
@@ -50,5 +50,35 @@ export function projectJson(workspace: string, project: ProjectRecord) {
     metadataPath: projectRecordPath(workspace, project.id),
     repos: project.repos.map(repoJson),
     tasks: project.tasks.map(taskSummaryJson),
+  };
+}
+
+/** Agent 预热状态 → 稳定 JSON（无预热记录时返回 null）。 */
+export function warmupJson(warmup?: AgentWarmup | null) {
+  if (!warmup) return null;
+  return {
+    status: warmup.status,
+    sentAt: isoFromSeconds(warmup.sentAt),
+    confirmedAt: isoFromSeconds(warmup.confirmedAt),
+    error: warmup.error ?? null,
+  };
+}
+
+/** Agent 下发状态 → 稳定 JSON（未下发时返回 null）。 */
+export function dispatchJson(dispatch?: AgentDispatch | null) {
+  if (!dispatch) return null;
+  return {
+    id: dispatch.id,
+    kind: dispatch.kind,
+    status: dispatch.status,
+    project: dispatch.project,
+    version: dispatch.version,
+    repoId: dispatch.repoId,
+    topic: dispatch.topic,
+    handoffPath: dispatch.handoffPath,
+    briefPath: dispatch.briefPath,
+    reportPath: dispatch.reportPath,
+    sentAt: isoFromSeconds(dispatch.sentAt),
+    confirmedAt: isoFromSeconds(dispatch.confirmedAt),
   };
 }

@@ -47,15 +47,30 @@ export function replacePlaceholders(text: string, values: PlaceholderValues): st
 }
 
 const TASK_WAIT_GUIDANCE =
-  '- 主 Agent 的只读查询优先使用 `cli aw status <project>/<version> --json`、`cli aw task list --json`；本 workspace 用 `cli aw task wait` 执行真实阻塞等待（可加 `--json`，进度走 stderr，stdout 只输出最终结果），若 shell 工具返回仍在运行的会话，继续等待该会话退出，不能把“命令已启动”当成等待完成。';
+  '- 主 Agent 的只读查询优先使用 `cli aw status <project>/<version> --json`、`cli aw task list --json`（含 phase / warmup / dispatch）；需要给某个 Agent 发消息用 `cli aw message send <agentId> --text <内容> --wait --json`。' +
+  '\n- 子 Agent 由 aw 自动预热、自动绑定会话 ID：不要读屏、不要手写 AppleScript、不要手动复制 handoff 文件；`awaiting_input` 或 `bound:false` 先等自动补绑，不要反复排查。' +
+  '\n- 首次下发用 `cli aw task dispatch <project>/<version> <repoId> --brief <任务包 brief.md 路径> --wait --json`：aw 会把 brief 复制到 /tmp handoff 并发送派发 prompt；' +
+  '下发后用 `cli aw task wait <project>/<version> --json` 执行真实阻塞等待（进度走 stderr，stdout 只输出最终结果），`task wait` 只等待已 dispatch 的子 Agent；' +
+  '若 shell 工具返回仍在运行的会话，继续等待该会话退出，不能把“命令已启动”当成等待完成。';
 
 function injectTaskWaitGuidance(versionDirectory: string): void {
   const file = path.join(versionDirectory, 'AGENTS.md');
   if (!fs.existsSync(file)) return;
   const text = fs.readFileSync(file, 'utf8');
-  if (text.includes('cli aw task wait')) return;
+  if (text.includes('cli aw task dispatch')) return;
 
-  const lines = text.split('\n');
+  const existingLines = text.split('\n');
+  // 旧版注入的等待引导行：就地替换，避免出现两条重复的等待指引。
+  const legacyIndex = existingLines.findIndex((line) =>
+    line.startsWith('- 主 Agent 的只读查询优先使用'),
+  );
+  if (legacyIndex >= 0) {
+    existingLines.splice(legacyIndex, 1, ...TASK_WAIT_GUIDANCE.split('\n'));
+    fs.writeFileSync(file, existingLines.join('\n'), 'utf8');
+    return;
+  }
+
+  const lines = existingLines;
   const sectionStart = lines.findIndex((line) => line.trim() === '## 任务编排');
   if (sectionStart >= 0) {
     let sectionEnd = sectionStart + 1;

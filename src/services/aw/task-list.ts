@@ -3,7 +3,15 @@ import pc from 'picocolors';
 import { AGENT_ROLE_LABELS } from '../../utils/aw/types';
 import { reconcileBindings } from '../../utils/aw/bind-auto';
 import { liveSessionUuids } from '../../utils/aw/iterm';
-import { AW_JSON_SCHEMA_VERSION, emitJson, isoFromSeconds } from '../../utils/aw/json';
+import {
+  AW_JSON_SCHEMA_VERSION,
+  dispatchJson,
+  emitJson,
+  isoFromSeconds,
+  warmupJson,
+} from '../../utils/aw/json';
+import { isWatchdogLoaded } from '../../utils/aw/launchd';
+import { deriveAgentPhase } from '../../utils/aw/phase';
 import { getConfiguredWorkspace } from '../../utils/aw/paths';
 import { agentRuntimeId } from '../../utils/aw/runtimes';
 import { loadRegistry, loadState } from '../../utils/aw/store';
@@ -28,6 +36,7 @@ export default async function taskList(args: string[] = []): Promise<void> {
   }
   const registry = loadRegistry();
   const state = loadState();
+  const watchdogLoaded = isWatchdogLoaded();
 
   const rows = Object.values(registry.agents)
     .sort((a, b) => a.agentId.localeCompare(b.agentId))
@@ -60,6 +69,7 @@ export default async function taskList(args: string[] = []): Promise<void> {
       schemaVersion: AW_JSON_SCHEMA_VERSION,
       all: includeGone,
       autoBound: bound.map((item) => item.agentId),
+      watchdogLoaded,
       hiddenGoneCount: includeGone ? 0 : gone.length,
       agents: visible.map((row) => ({
         agentId: row.agentId,
@@ -78,6 +88,14 @@ export default async function taskList(args: string[] = []): Promise<void> {
         pending: row.pending,
         alive: row.alive,
         state: row.state,
+        phase: deriveAgentPhase({
+          warmup: row.warmup,
+          dispatch: row.dispatch,
+          state: row.state,
+          watchdogLoaded,
+        }),
+        warmup: warmupJson(row.warmup),
+        dispatch: dispatchJson(row.dispatch),
         retryCountTurn: row.retryCountTurn,
         dailyCount: row.dailyCount,
         lastCheckAt: isoFromSeconds(row.lastCheckAt),
@@ -99,15 +117,33 @@ export default async function taskList(args: string[] = []): Promise<void> {
   }
 
   const table = new Table({
-    head: ['AGENT', '角色', 'Runtime', '状态', '重试', '检查', '父 Agent', 'iTerm', 'Session'],
+    head: [
+      'AGENT',
+      '角色',
+      'Runtime',
+      '状态',
+      '阶段',
+      '重试',
+      '检查',
+      '父 Agent',
+      'iTerm',
+      'Session',
+    ],
     style: { head: ['cyan', 'bold'], border: ['gray'] },
   });
   for (const row of visible) {
+    const phase = deriveAgentPhase({
+      warmup: row.warmup,
+      dispatch: row.dispatch,
+      state: row.state,
+      watchdogLoaded,
+    });
     table.push([
       row.agentId,
       AGENT_ROLE_LABELS[row.role] ?? row.role,
       row.runtime,
       row.state,
+      phase,
       `${row.retryCountTurn}/${row.dailyCount}`,
       formatTime(row.lastCheckAt),
       row.parentId ?? '-',

@@ -10,6 +10,7 @@ import { launchWithScript, splitScriptFor } from '../../utils/aw/launch';
 import { versionDir } from '../../utils/aw/paths';
 import { chooseRepoRuntimes } from '../../utils/aw/runtime-prompt';
 import { runtimeLabel, taskMainRuntime, taskSubRuntime } from '../../utils/aw/runtimes';
+import { warmupAgent } from '../../utils/aw/warmup';
 import { loadRegistry, saveProjectRecord } from '../../utils/aw/store';
 import {
   buildTaskPlans,
@@ -270,7 +271,9 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
         console.log(pc.green(`✔ 已推送新分支 ${pushed.branch} → ${pushed.remote}`));
       } catch (error) {
         console.log(
-          pc.yellow(`⚠ 推送新分支失败（${plan.repoId}）：${getErrorMessage(error)}（可稍后手动 git push）`),
+          pc.yellow(
+            `⚠ 推送新分支失败（${plan.repoId}）：${getErrorMessage(error)}（可稍后手动 git push）`,
+          ),
         );
       }
     }
@@ -307,6 +310,27 @@ export default async function taskAdd(args: string[] = []): Promise<void> {
               : '  新会话发送第一条消息后，执行 cli aw task list 会自动补绑。',
           ),
         );
+      }
+      // 新增仓库是新空白子 Agent：只读约定文档预热一次，不开始实现。
+      if (!plan.threadId) {
+        const agent = loadRegistry().agents[result.plans[0].agentId];
+        if (agent) {
+          console.log(
+            pc.cyan(`▶ 预热子 Agent ${agent.agentId}（只读 AGENTS.md / README，不开始实现）`),
+          );
+          const warmupResult = await warmupAgent({
+            workspace,
+            versionDir: dir,
+            agent,
+            isNewSession: true,
+            onProgress: (message) => console.log(pc.dim(`  ${message}`)),
+          });
+          if (warmupResult.outcome === 'sent') {
+            console.log(pc.green(`✔ ${agent.agentId} 预热消息已送达`));
+          } else if (warmupResult.outcome === 'failed') {
+            console.log(pc.yellow(`⚠ ${agent.agentId} 预热失败：${warmupResult.detail}`));
+          }
+        }
       }
     }
   } catch (error) {

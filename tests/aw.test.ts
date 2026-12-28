@@ -651,7 +651,18 @@ describe('aw worktree creation and cleanup', () => {
       execFileSync('git', ['init', '-b', 'main', dir], { stdio: 'ignore' });
       execFileSync(
         'git',
-        ['-C', dir, '-c', 'user.email=a@b.c', '-c', 'user.name=t', 'commit', '--allow-empty', '-m', 'init'],
+        [
+          '-C',
+          dir,
+          '-c',
+          'user.email=a@b.c',
+          '-c',
+          'user.name=t',
+          'commit',
+          '--allow-empty',
+          '-m',
+          'init',
+        ],
         { stdio: 'ignore' },
       );
     }
@@ -756,6 +767,10 @@ describe('aw task done', () => {
   function setupDoneTask() {
     const workspace = makeTempDir('aw-done-ws-');
     const home = makeTempDir('aw-done-home-');
+    const handoffTmpRoot = makeTempDir('aw-done-handoff-');
+    fs.mkdirSync(path.join(handoffTmpRoot, 'demo-handoff', '1.2.0', 'topic', 'api'), {
+      recursive: true,
+    });
     const repoDir = makeGitRepo('aw-done-repo-');
     execFileSync('git', ['-C', repoDir, 'branch', 'develop'], { stdio: 'ignore' });
     const repo: RepoRecord = { ...makeRepo('api', repoDir), defaultBranch: 'develop' };
@@ -779,7 +794,7 @@ describe('aw task done', () => {
       tasks: [task],
     };
     saveProjectRecord(workspace, project);
-    return { workspace, home, repoDir, repo, plan, task, project };
+    return { workspace, home, handoffTmpRoot, repoDir, repo, plan, task, project };
   }
 
   it('merges with --no-ff, pushes, cleans up and unregisters agents', () => {
@@ -853,8 +868,10 @@ describe('aw task done', () => {
       rows: preflight.rows,
       push: true,
       home: ctx.home,
+      handoffTmpRoot: ctx.handoffTmpRoot,
     });
     expect(result).toEqual({ ok: true, errors: [], processedRepos: 1, removedAgents: 1 });
+    expect(fs.existsSync(path.join(ctx.handoffTmpRoot, 'demo-handoff'))).toBe(false);
 
     // --no-ff 合并提交有两个父提交，且主仓库切回原分支
     const parents = execFileSync(
@@ -916,6 +933,7 @@ describe('aw task done', () => {
       rows: preflight.rows,
       push: true,
       home: ctx.home,
+      handoffTmpRoot: ctx.handoffTmpRoot,
     });
     expect(first.ok).toBe(false);
     expect(first.errors[0]).toContain('remote');
@@ -924,6 +942,8 @@ describe('aw task done', () => {
     expect(ctx.plan.cleanedAt).toBeUndefined();
     expect(ctx.task.doneAt).toBeUndefined();
     expect(fs.existsSync(ctx.plan.worktreePath)).toBe(true);
+    // 失败路径保留 handoff 现场
+    expect(fs.existsSync(path.join(ctx.handoffTmpRoot, 'demo-handoff', '1.2.0'))).toBe(true);
     const mergeTip = gitTip(ctx.repoDir, 'develop');
 
     addBareRemote(ctx.repoDir);
@@ -940,12 +960,14 @@ describe('aw task done', () => {
       rows: secondPreflight.rows,
       push: true,
       home: ctx.home,
+      handoffTmpRoot: ctx.handoffTmpRoot,
     });
     expect(second.ok).toBe(true);
     expect(gitTip(ctx.repoDir, 'develop')).toBe(mergeTip);
     expect(ctx.plan.pushedAt).toBeTruthy();
     expect(ctx.task.doneAt).toBeTruthy();
     expect(fs.existsSync(ctx.plan.worktreePath)).toBe(false);
+    expect(fs.existsSync(path.join(ctx.handoffTmpRoot, 'demo-handoff'))).toBe(false);
   });
 
   it('aborts a conflicted merge and keeps the worktree for a later retry', () => {
@@ -967,9 +989,11 @@ describe('aw task done', () => {
       rows: preflight.rows,
       push: false,
       home: ctx.home,
+      handoffTmpRoot: ctx.handoffTmpRoot,
     });
     expect(result.ok).toBe(false);
     expect(result.errors[0]).toContain('合并');
+    expect(fs.existsSync(path.join(ctx.handoffTmpRoot, 'demo-handoff', '1.2.0'))).toBe(true);
     expect(ctx.plan.mergedAt).toBeUndefined();
     expect(ctx.task.doneAt).toBeUndefined();
     expect(fs.existsSync(ctx.plan.worktreePath)).toBe(true);
@@ -1048,6 +1072,10 @@ describe('aw task done', () => {
   it('stops at the first failing repo and resumes without repeating finished merges', () => {
     const workspace = makeTempDir('aw-done-multi-ws-');
     const home = makeTempDir('aw-done-multi-home-');
+    const handoffTmpRoot = makeTempDir('aw-done-multi-handoff-');
+    fs.mkdirSync(path.join(handoffTmpRoot, 'demo-handoff', '1.2.0', 'topic', 'api'), {
+      recursive: true,
+    });
     const apiDir = makeGitRepo('aw-done-multi-api-');
     const webDir = makeGitRepo('aw-done-multi-web-');
     for (const dir of [apiDir, webDir]) {
@@ -1099,6 +1127,7 @@ describe('aw task done', () => {
       rows: firstPreflight.rows,
       push: false,
       home,
+      handoffTmpRoot,
     });
     expect(first.ok).toBe(false);
     expect(first.processedRepos).toBe(1);
@@ -1125,6 +1154,7 @@ describe('aw task done', () => {
       rows: secondPreflight.rows,
       push: false,
       home,
+      handoffTmpRoot,
     });
     expect(second.ok).toBe(true);
     expect(second.processedRepos).toBe(2);
@@ -1132,6 +1162,7 @@ describe('aw task done', () => {
     expect(webPlan.mergedAt).toBeTruthy();
     expect(webPlan.cleanedAt).toBeTruthy();
     expect(task.doneAt).toBeTruthy();
+    expect(fs.existsSync(path.join(handoffTmpRoot, 'demo-handoff'))).toBe(false);
     expect(fs.existsSync(webPlan.worktreePath)).toBe(false);
     expect(localBranches(apiDir)).not.toContain('aw-version/1.2.0');
     expect(localBranches(webDir)).not.toContain('aw-version/1.2.0');
@@ -1156,6 +1187,7 @@ describe('aw task done', () => {
       rows: preflight.rows,
       push: false,
       home: ctx.home,
+      handoffTmpRoot: ctx.handoffTmpRoot,
     });
     expect(result.ok).toBe(true);
     expect(localBranches(ctx.repoDir)).not.toContain('aw-version/1.2.0');

@@ -3,6 +3,8 @@ import pc from 'picocolors';
 import { reconcileBindings } from '../../utils/aw/bind-auto';
 import { liveSessionUuids } from '../../utils/aw/iterm';
 import { projectDir, projectRecordPath, versionDir } from '../../utils/aw/paths';
+import { isWatchdogLoaded } from '../../utils/aw/launchd';
+import { deriveAgentPhase } from '../../utils/aw/phase';
 import { AW_JSON_SCHEMA_VERSION, emitJson } from '../../utils/aw/json';
 import {
   buildStatusJson,
@@ -216,8 +218,22 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
       ),
     );
   }
+  const watchdogLoaded = isWatchdogLoaded();
   const agentTable = new Table({
-    head: ['Agent', '角色', 'Runtime', '状态', '存活', 'bind', 'iTerm UUID', 'cwd', '分支'],
+    head: [
+      'Agent',
+      '角色',
+      'Runtime',
+      '状态',
+      '阶段',
+      '预热',
+      '下发',
+      '存活',
+      'bind',
+      'iTerm UUID',
+      'cwd',
+      '分支',
+    ],
     style: TABLE_STYLE,
   });
   for (const agent of agents) {
@@ -226,11 +242,20 @@ function renderTask(workspace: string, project: ProjectRecord, task: TaskRecord)
       agent.alive === false
         ? 'session_gone'
         : (state.agents[agent.agentId]?.lastState ?? 'unknown');
+    const phase = deriveAgentPhase({
+      warmup: agent.warmup,
+      dispatch: agent.dispatch,
+      state: agentState,
+      watchdogLoaded,
+    });
     agentTable.push([
       agent.agentId,
       AGENT_ROLE_LABELS[agent.role] ?? agent.role,
       agent.runtime,
       agentState,
+      phase,
+      agent.warmup?.status ?? '-',
+      agent.dispatch ? `${agent.dispatch.status}（${agent.dispatch.topic}）` : '-',
       aliveLabel,
       agent.bound ? agent.threadId : agent.alive === true ? '待绑定' : '未 bind',
       agent.sessionUuid || '-',
@@ -285,6 +310,7 @@ export default async function status(args: string[] = []): Promise<void> {
         agents: Object.values(loadRegistry().agents),
         state: loadState(),
         live,
+        watchdogLoaded: isWatchdogLoaded(),
       }),
     );
   };

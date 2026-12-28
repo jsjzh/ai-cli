@@ -1,6 +1,22 @@
-import { AW_JSON_SCHEMA_VERSION, isoFromSeconds, projectJson, taskSummaryJson } from './json';
+import {
+  AW_JSON_SCHEMA_VERSION,
+  dispatchJson,
+  isoFromSeconds,
+  projectJson,
+  taskSummaryJson,
+  warmupJson,
+} from './json';
+import { deriveAgentPhase } from './phase';
 import { agentRuntimeId, taskSubRuntime } from './runtimes';
-import { AgentRecord, ProjectRecord, RepoRole, StateData, TaskRecord } from './types';
+import {
+  AgentDispatch,
+  AgentRecord,
+  AgentWarmup,
+  ProjectRecord,
+  RepoRole,
+  StateData,
+  TaskRecord,
+} from './types';
 import { getWorktreeState, WorktreeState } from './worktree';
 
 export interface TaskWorktreeRow {
@@ -40,6 +56,10 @@ export interface TaskAgentRow {
   alive: boolean | null;
   cwd: string;
   branch: string;
+  /** 新空白子 Agent 的预热状态；旧记录没有该字段。 */
+  warmup?: AgentWarmup;
+  /** 主 Agent 通过 task dispatch 下发的工作；没有该字段表示尚未下发。 */
+  dispatch?: AgentDispatch;
 }
 
 function emptyState(): WorktreeState {
@@ -144,6 +164,8 @@ export function collectTaskAgentRows(
       alive: !agent.sessionUuid ? false : liveUuids ? liveUuids.has(agent.sessionUuid) : null,
       cwd: agent.cwd,
       branch: agent.branch,
+      ...(agent.warmup ? { warmup: agent.warmup } : {}),
+      ...(agent.dispatch ? { dispatch: agent.dispatch } : {}),
     }));
 }
 
@@ -178,8 +200,13 @@ export function worktreeJson(row: TaskWorktreeRow) {
   };
 }
 
-export function agentJson(row: TaskAgentRow, state: StateData) {
+export function agentJson(
+  row: TaskAgentRow,
+  state: StateData,
+  options: { watchdogLoaded?: boolean } = {},
+) {
   const st = state.agents[row.agentId] ?? {};
+  const stateLabel = agentStatusState(row, st.lastState);
   return {
     agentId: row.agentId,
     runtime: row.runtime,
@@ -193,7 +220,15 @@ export function agentJson(row: TaskAgentRow, state: StateData) {
     tty: row.tty || null,
     bound: row.bound,
     alive: row.alive,
-    state: agentStatusState(row, st.lastState),
+    state: stateLabel,
+    phase: deriveAgentPhase({
+      warmup: row.warmup,
+      dispatch: row.dispatch,
+      state: stateLabel,
+      watchdogLoaded: options.watchdogLoaded,
+    }),
+    warmup: warmupJson(row.warmup),
+    dispatch: dispatchJson(row.dispatch),
     lastCheckAt: isoFromSeconds(st.lastCheckAt),
   };
 }
@@ -207,6 +242,8 @@ export interface StatusJsonInput {
   agents: AgentRecord[];
   state: StateData;
   live: Set<string> | null;
+  /** watchdog 是否已加载（影响 aborted_429 的 phase 判定）；缺省按已加载。 */
+  watchdogLoaded?: boolean;
 }
 
 /** `cli aw status --json` 的统一输出：三种视图都带 projects，scope 标明请求范围。 */
@@ -217,6 +254,7 @@ export function buildStatusJson(input: StatusJsonInput) {
     target: input.target,
     workspace: input.workspace,
     autoBound: input.autoBound,
+    watchdogLoaded: input.watchdogLoaded !== false,
     projects: input.projects.map((project) => {
       const base = projectJson(input.workspace, project);
       return {
@@ -228,7 +266,9 @@ export function buildStatusJson(input: StatusJsonInput) {
             ...taskSummaryJson(task),
             worktreeSummary: summarizeTaskWorktrees(worktrees),
             worktrees: worktrees.map(worktreeJson),
-            agents: agents.map((agent) => agentJson(agent, input.state)),
+            agents: agents.map((agent) =>
+              agentJson(agent, input.state, { watchdogLoaded: input.watchdogLoaded }),
+            ),
           };
         }),
       };

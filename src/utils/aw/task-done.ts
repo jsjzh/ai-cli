@@ -1,5 +1,6 @@
 import fs from 'fs';
 import { getErrorMessage } from '../exec';
+import { cleanupHandoff } from './handoff';
 import { isoNow, removeTaskAgents, saveProjectRecord } from './store';
 import { AgentRecord, PaneRecord, ProjectRecord, RepoPlan, RepoRecord, TaskRecord } from './types';
 import {
@@ -222,6 +223,8 @@ export interface TaskDoneExecutionOptions {
   push: boolean;
   /** 运行态目录（默认 ~）；测试注入临时 home，避免污染真实 ~/.aw。 */
   home?: string;
+  /** handoff 临时根目录（默认 /tmp）；测试注入临时目录，避免污染真实 /tmp。 */
+  handoffTmpRoot?: string;
   onProgress?: (message: string) => void;
 }
 
@@ -234,7 +237,7 @@ export interface TaskDoneExecutionResult {
 
 /** 按仓库串行执行合并、push、清理；首个失败即停止并保留已完成仓库的结果。 */
 export function applyTaskDone(options: TaskDoneExecutionOptions): TaskDoneExecutionResult {
-  const { workspace, project, task, rows, push, home, onProgress } = options;
+  const { workspace, project, task, rows, push, home, handoffTmpRoot, onProgress } = options;
   const errors: string[] = [];
   let processedRepos = 0;
   let removedAgents = 0;
@@ -300,6 +303,12 @@ export function applyTaskDone(options: TaskDoneExecutionOptions): TaskDoneExecut
       onProgress?.(`已注销 ${removedAgents} 个 Agent 登记，任务标记为已完成`);
     } catch (error) {
       errors.push(`注销 Agent 失败：${getErrorMessage(error)}`);
+    }
+    if (errors.length === 0) {
+      // 只在成功收尾时清理 handoff 临时目录；失败路径保留现场便于排查。
+      const cleaned = cleanupHandoff(project.id, task.version, handoffTmpRoot);
+      if (cleaned.removed) onProgress?.(`已清理临时 handoff：${cleaned.path}`);
+      else if (cleaned.error) onProgress?.(`⚠ 清理临时 handoff 失败：${cleaned.error}`);
     }
   }
 

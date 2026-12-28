@@ -4,6 +4,7 @@ import bindWatch from '../services/aw/bind-watch';
 import check from '../services/aw/check';
 import config from '../services/aw/config';
 import doctor from '../services/aw/doctor';
+import messageSend from '../services/aw/message-send';
 import pane from '../services/aw/pane';
 import projectAdd from '../services/aw/project-add';
 import projectInit from '../services/aw/project-init';
@@ -13,6 +14,7 @@ import status from '../services/aw/status';
 import stop from '../services/aw/stop';
 import taskAdd from '../services/aw/task-add';
 import taskClean from '../services/aw/task-clean';
+import taskDispatch from '../services/aw/task-dispatch';
 import taskDone from '../services/aw/task-done';
 import taskList from '../services/aw/task-list';
 import taskNew from '../services/aw/task-new';
@@ -27,10 +29,15 @@ export const AW_HELP = `Agent Workspace 任务编排（aw）:
   task list [--all] [--json]      列出在册 Agent 及其父子关系与状态
   task open [p/v]                 重新拉起某个版本的 iTerm tab 分屏（固定 main-top；旧任务补齐主 Agent；--force / --new）
   task add [p/v]                  给已有版本追加仓库（选仓库与基线 → 选择是否推送新分支，默认是 → 建 worktree → 追加分屏）
+  task dispatch <p/v> <repoId> --brief <path> [--wait] [--timeout 秒] [--json]
+                                  主 Agent 下发任务：拷贝 brief 到 /tmp handoff，向子 Agent 发派发 prompt 并记录 dispatch
   task done [p/v]                 合并任务到基线、推送基线（可选）并清理 worktree/分支、注销 Agent；自动提交 workspace 文档（仅本地）
   task clean [p/v]                救援命令：只清理 worktree（保留本地分支与版本文档）
-  task wait [p/v] [--json]        阻塞等待子 Agent 结束（供主 Agent 调用；429 交由 watchdog）
-  status [p | p/v] [--json]       查看项目与版本详情（worktree、Agent bind 与存活状态）
+  task wait [p/v] [--json] [--require-all]
+                                  阻塞等待已 task dispatch 的子 Agent 结束（供主 Agent 调用；429 交由 watchdog）
+  message send <agentId> (--text <内容> | --file <路径>) [--wait] [--timeout 秒] [--json]
+                                  直接给某个 Agent 的分屏发消息（默认忙时返回 busy；确认 rollout 新轮次才算成功）
+  status [p | p/v] [--json]       查看项目与版本详情（worktree、Agent bind、预热/下发阶段与存活状态）
   start / stop                    启动 / 停止 429 看护服务（launchd）
   config [path]                   查看或配置 workspace 目录（保存在 ~/.aiclirc 的 aw.workspace）
   doctor [--json]                 体检 workspace 与 aw 元数据、AGENTS.md、registry 是否一致
@@ -48,6 +55,8 @@ export const AW_HELP = `Agent Workspace 任务编排（aw）:
   cli aw doctor --json
   cli aw check --json
   cli aw task wait <p/v> --json        # 进度走 stderr，stdout 只输出最终结果对象
+  cli aw task dispatch <p/v> <repoId> --brief <path> --wait --json
+  cli aw message send <agentId> --text '...' --wait --json
 
 示例:
   cli aw project init
@@ -79,9 +88,13 @@ const TASK_HELP = `aw task 子命令:
   list [--all] [--json]   列出在册 Agent、父子关系与状态（--json 输出稳定 JSON）
   open [p/v]              重新拉起版本分屏（固定 main-top；旧任务自动补齐主 Agent；已 bind 的按保存的 runtime 恢复会话）
   add [p/v]               给已有版本追加仓库（选仓库与基线 → 是否推送新分支，默认是 → 建 worktree → 并入分屏）
+  dispatch <p/v> <repoId> --brief <path> [--wait] [--timeout 秒] [--json]
+                          主 Agent 下发任务（拷贝 brief 到 /tmp handoff、向子 Agent 发派发 prompt、记录 dispatch）
   done [p/v]              合并任务到基线、推送基线（可选）并清理 worktree/本地分支（远端任务分支保留）、注销 Agent；自动提交 workspace 文档（仅本地，不 push）
   clean [p/v]             救援命令：只清理 worktree（保留本地分支与版本文档）
-  wait [p/v] [--json]     阻塞等待子 Agent 结束（主 Agent 调用；--timeout 秒 --interval 秒）
+  wait [p/v] [--json] [--require-all]
+                          阻塞等待已 task dispatch 的子 Agent 结束（主 Agent 调用；--timeout 秒 --interval 秒；
+                          --require-all 时存在未 dispatch 的子 Agent 立即告警并为 attention）
 
 示例:
   cli aw task new
@@ -91,6 +104,18 @@ const TASK_HELP = `aw task 子命令:
   cli aw task done im-assistant/1.2.0
   cli aw task clean im-assistant/1.2.0
   cli aw task wait im-assistant/1.2.0 --timeout 1800 --json
+  cli aw task dispatch im-assistant/1.2.0 api --brief ./brief.md --wait --json
+`;
+
+const MESSAGE_HELP = `aw message 子命令:
+  send <agentId> (--text <内容> | --file <路径>) [--wait] [--timeout 秒] [--json]
+      向指定 Agent 的 iTerm 分屏发送一条消息。
+      默认 Agent 忙时立即返回 busy（不发送）；--wait 会等到安全空闲（awaiting_input / completed）再发。
+      发送后必须确认 rollout 出现新轮次才算成功（sent）；否则返回 unconfirmed / send_failed / wait_timeout。
+
+示例:
+  cli aw message send im-assistant-1.2.0-main --text '请继续' --wait --json
+  cli aw message send im-assistant-1.2.0-api --file /tmp/note.txt --json
 `;
 
 async function projectController(args: string[]): Promise<void> {
@@ -145,6 +170,8 @@ async function taskController(args: string[]): Promise<void> {
           { name: '4. add - 追加仓库', value: 'add' },
           { name: '5. done - 合并并结束任务', value: 'done' },
           { name: '6. clean - 仅清理 worktree（救援）', value: 'clean' },
+          { name: '7. dispatch - 主 Agent 下发任务给子 Agent', value: 'dispatch' },
+          { name: '8. wait - 阻塞等待已下发的子 Agent', value: 'wait' },
         ],
       },
     ]);
@@ -167,6 +194,9 @@ async function taskController(args: string[]): Promise<void> {
     case 'add':
       await taskAdd(rest);
       return;
+    case 'dispatch':
+      await taskDispatch(rest);
+      return;
     case 'done':
       await taskDone(rest);
       return;
@@ -182,6 +212,33 @@ async function taskController(args: string[]): Promise<void> {
   }
 }
 
+async function messageController(args: string[]): Promise<void> {
+  const [action, ...rest] = args;
+  if (!action) {
+    const { picked } = await inquirer.prompt([
+      {
+        type: 'search-list',
+        name: 'picked',
+        message: '请选择 message 操作',
+        choices: [{ name: '1. send - 给 Agent 分屏发送消息', value: 'send' }],
+      },
+    ]);
+    return messageController([String(picked), ...rest]);
+  }
+  if (action === '--help' || action === '-h') {
+    console.log(MESSAGE_HELP);
+    return;
+  }
+  switch (action) {
+    case 'send':
+      await messageSend(rest);
+      return;
+    default:
+      console.log(`未知 message 子命令: ${action}\n`);
+      console.log(MESSAGE_HELP);
+  }
+}
+
 export default async function awController(args: string[] = []): Promise<void> {
   const [group, ...rest] = args;
   if (!group) {
@@ -194,10 +251,11 @@ export default async function awController(args: string[] = []): Promise<void> {
           { name: '1. project - 项目与仓库', value: 'project' },
           { name: '2. task - 版本与 Agent 会话', value: 'task' },
           { name: '3. status - 查看项目与版本详情', value: 'status' },
-          { name: '4. start - 启动看护服务', value: 'start' },
-          { name: '5. stop - 停止看护服务', value: 'stop' },
-          { name: '6. config - 配置 workspace', value: 'config' },
-          { name: '7. doctor - 体检', value: 'doctor' },
+          { name: '4. message - 给 Agent 发消息', value: 'message' },
+          { name: '5. start - 启动看护服务', value: 'start' },
+          { name: '6. stop - 停止看护服务', value: 'stop' },
+          { name: '7. config - 配置 workspace', value: 'config' },
+          { name: '8. doctor - 体检', value: 'doctor' },
         ],
       },
     ]);
@@ -227,6 +285,9 @@ export default async function awController(args: string[] = []): Promise<void> {
       return;
     case 'status':
       await status(rest);
+      return;
+    case 'message':
+      await messageController(rest);
       return;
     case 'doctor':
       await doctor(rest);

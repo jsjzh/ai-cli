@@ -63,6 +63,29 @@ export interface ProjectRecord {
   tasks: TaskRecord[];
 }
 
+export interface AgentWarmup {
+  /** pending=准备发送，accepted=已发送待确认/等待预热轮次结束，ready=预热完成，failed=预热失败。 */
+  status: 'pending' | 'accepted' | 'ready' | 'failed';
+  sentAt?: number;
+  confirmedAt?: number;
+  error?: string;
+}
+
+export interface AgentDispatch {
+  id: string;
+  kind: 'task';
+  status: 'accepted' | 'working' | 'completed' | 'failed';
+  project: string;
+  version: string;
+  repoId: string;
+  handoffPath: string;
+  briefPath: string;
+  reportPath: string;
+  topic: string;
+  sentAt: number;
+  confirmedAt?: number;
+}
+
 export interface AgentRecord {
   agentId: string;
   project: string;
@@ -81,6 +104,10 @@ export interface AgentRecord {
   /** 未绑定会话的起始时间（Unix 秒）；自动补绑只接受此后创建的 thread。 */
   bindAfter?: number;
   paused?: boolean;
+  /** 新空白子 Agent 的预热状态；旧记录没有该字段（按旧逻辑处理）。 */
+  warmup?: AgentWarmup;
+  /** 主 Agent 通过 task dispatch 下发的工作；没有该字段表示尚未下发。 */
+  dispatch?: AgentDispatch;
   registeredAt: number;
   updatedAt: number;
 }
