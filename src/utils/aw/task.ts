@@ -17,6 +17,17 @@ export interface TaskContext {
   entries: Record<string, ProjectEntry>;
 }
 
+export function recentTaskVersions(project: ProjectRecord, limit = 3): string[] {
+  return project.tasks
+    .map((task, index) => ({ version: task.version, createdAt: task.createdAt || '', index }))
+    .sort((a, b) => {
+      if (a.createdAt !== b.createdAt) return b.createdAt.localeCompare(a.createdAt);
+      return b.index - a.index;
+    })
+    .slice(0, limit)
+    .map((item) => item.version);
+}
+
 export function resolveTaskContext(
   workspace: string,
   projectId: string,

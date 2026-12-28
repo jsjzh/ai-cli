@@ -17,7 +17,12 @@ import {
   loadRegistry,
   saveProjectRecord,
 } from '../../utils/aw/store';
-import { buildKickoffPrompt, buildTaskPlans, sectionsForRepoIds } from '../../utils/aw/task';
+import {
+  buildKickoffPrompt,
+  buildTaskPlans,
+  recentTaskVersions,
+  sectionsForRepoIds,
+} from '../../utils/aw/task';
 import { bootstrapVersionDir } from '../../utils/aw/templates';
 import { warmupAgents } from '../../utils/aw/warmup';
 import { chooseRepoRuntimes, chooseRuntimes } from '../../utils/aw/runtime-prompt';
@@ -80,11 +85,16 @@ export default async function taskNew(): Promise<void> {
     return;
   }
 
+  const recentVersions = recentTaskVersions(project);
+  const versionMessage =
+    recentVersions.length > 0
+      ? `版本号（最近：${recentVersions.join(' / ')}）`
+      : '版本号（如 1.2.1 或 1.2.1-0）';
   const { version } = await inquirer.prompt([
     {
       type: 'input',
       name: 'version',
-      message: '版本号（如 1.2.1 或 1.2.1-0）',
+      message: versionMessage,
       validate: (input: string) => {
         const value = input.trim();
         if (!isValidVersion(value)) return '版本号格式不对，应形如 1.2.1 或 1.2.1-0';

@@ -56,6 +56,7 @@ import {
   buildKickoffPrompt,
   buildTaskPlans,
   filterLaunchSections,
+  recentTaskVersions,
   sectionsForRepoIds,
 } from '../src/utils/aw/task';
 import {
@@ -70,6 +71,7 @@ import {
   Inspection,
   ProjectRecord,
   RepoRecord,
+  TaskRecord,
 } from '../src/utils/aw/types';
 import { decide, inspectAgent } from '../src/utils/aw/watchdog';
 import {
@@ -209,6 +211,40 @@ describe('aw helpers', () => {
     expect(isValidVersion('1.2')).toBe(false);
     expect(isValidVersion('v1.2.1')).toBe(false);
     expect(isValidVersion('')).toBe(false);
+  });
+
+  it('lists recent task versions for the task new hint', () => {
+    const makeProject = (
+      tasks: Array<Pick<TaskRecord, 'version' | 'createdAt'>>,
+    ): ProjectRecord => ({
+      schemaVersion: 2,
+      id: 'demo',
+      displayName: 'Demo',
+      description: '',
+      createdAt: '',
+      repos: [],
+      tasks: tasks.map((task) => ({ ...task, description: '', repos: [] })),
+    });
+
+    expect(recentTaskVersions(makeProject([]))).toEqual([]);
+    expect(
+      recentTaskVersions(
+        makeProject([
+          { version: '1.2.0', createdAt: '2026-12-24T04:59:58.190Z' },
+          { version: '1.2.1', createdAt: '2026-12-24T08:45:52.549Z' },
+          { version: '1.2.2', createdAt: '2026-12-28T02:22:08.775Z' },
+          { version: '1.1.0', createdAt: '2026-12-01T00:00:00.000Z' },
+        ]),
+      ),
+    ).toEqual(['1.2.2', '1.2.1', '1.2.0']);
+    expect(
+      recentTaskVersions(
+        makeProject([
+          { version: '1.0.0', createdAt: '' },
+          { version: '1.0.1', createdAt: '' },
+        ]),
+      ),
+    ).toEqual(['1.0.1', '1.0.0']);
   });
 
   it('keeps boolean flags from swallowing positional targets', () => {
