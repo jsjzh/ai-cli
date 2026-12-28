@@ -18,8 +18,8 @@ export interface WorktreeState {
   changedFiles: string[];
 }
 
-export function taskBranchName(version: string): string {
-  return `aw-version/${version}`;
+export function taskBranchName(projectId: string, version: string): string {
+  return `aw-version/${projectId}/${version}`;
 }
 
 export function worktreeRootForRepo(repoPath: string): string {
@@ -336,7 +336,7 @@ export function buildRepoPlan(
   return {
     repoId: repo.id,
     baselineBranch,
-    branch: taskBranchName(version),
+    branch: taskBranchName(projectId, version),
     worktreePath: expectedWorktreePath(repo.path, projectId, version, repo.id),
     createdAt,
   };
@@ -357,7 +357,7 @@ export function validateWorktreePlan(
     return [`不是 git 仓库：${repoPath}`];
   }
 
-  const branch = taskBranchName(version);
+  const branch = taskBranchName(projectId, version);
   const branches = listLocalBranches(repoPath);
   if (isForbiddenBaselineBranch(baselineBranch)) {
     errors.push(`基线分支不能使用 ${baselineBranch}，请选择 stable、develop 等集成分支`);

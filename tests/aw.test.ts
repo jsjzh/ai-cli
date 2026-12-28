@@ -11,6 +11,7 @@ import {
   syncProjectSections,
 } from '../src/utils/aw/agents';
 import { buildDoctorReport } from '../src/utils/aw/doctor';
+import { findRepoProjectRefs } from '../src/services/aw/project-add';
 import { AW_JSON_SCHEMA_VERSION, taskSummaryJson } from '../src/utils/aw/json';
 import { buildPlan } from '../src/utils/aw/launch';
 import {
@@ -449,11 +450,44 @@ describe('aw templates and project records', () => {
     expect(record?.repos[0].port).toBe(8080);
     expect(record?.tasks[0].repoPlans).toBeUndefined();
   });
+
+  it('finds a shared repo across projects', () => {
+    const project = (id: string, repoId: string, repoPath: string): ProjectRecord => ({
+      schemaVersion: 2,
+      id,
+      displayName: id,
+      description: '',
+      createdAt: '',
+      repos: [
+        {
+          id: repoId,
+          name: repoId,
+          role: 'backend',
+          path: repoPath,
+          defaultBranch: 'main',
+        },
+      ],
+      tasks: [],
+    });
+    const projects = [
+      project('alpha', 'api', '/tmp/shared/api'),
+      project('beta', 'api', '/tmp/shared/api'),
+      project('gamma', 'other', '/tmp/other'),
+    ];
+    expect(findRepoProjectRefs(projects, '/tmp/shared/api')).toEqual([
+      { projectId: 'alpha', repoId: 'api' },
+      { projectId: 'beta', repoId: 'api' },
+    ]);
+    expect(findRepoProjectRefs(projects, '/tmp/other')).toEqual([
+      { projectId: 'gamma', repoId: 'other' },
+    ]);
+  });
 });
 
 describe('aw worktree naming and validation', () => {
   it('builds fixed branch names and worktree paths', () => {
-    expect(taskBranchName('1.2.0')).toBe('aw-version/1.2.0');
+    expect(taskBranchName('demo', '1.2.0')).toBe('aw-version/demo/1.2.0');
+    expect(taskBranchName('other', '1.2.0')).toBe('aw-version/other/1.2.0');
     expect(worktreeRootForRepo('/work/project/api')).toBe('/work/project/aw-worktrees');
     expect(expectedWorktreePath('/work/project/api', 'demo', '1.2.0', 'api')).toBe(
       '/work/project/aw-worktrees/demo/1.2.0/api',
@@ -470,6 +504,21 @@ describe('aw worktree naming and validation', () => {
     );
   });
 
+  it('isolates task branches per project for a shared repo', () => {
+    const repoDir = makeGitRepo('aw-shared-');
+    execFileSync('git', ['-C', repoDir, 'branch', 'stable'], { stdio: 'ignore' });
+    const repo = makeRepo('api', repoDir);
+
+    const alphaPlan = buildRepoPlan(repo, 'alpha', '1.2.0', 'stable');
+    const betaPlan = buildRepoPlan(repo, 'beta', '1.2.0', 'stable');
+    expect(alphaPlan.branch).toBe('aw-version/alpha/1.2.0');
+    expect(betaPlan.branch).toBe('aw-version/beta/1.2.0');
+    expect(alphaPlan.worktreePath).not.toBe(betaPlan.worktreePath);
+
+    createWorktreesAtomically(new Map([['api', repo]]), [alphaPlan]);
+    expect(validateWorktreePlan(repo, 'beta', '1.2.0', 'stable')).toEqual([]);
+  });
+
   it('orders branch choices with default and current markers', () => {
     expect(orderedBranches(['main', 'stable'], 'stable')).toEqual(['stable', 'main']);
     expect(orderedBranches(['main', 'stable'], 'missing')).toEqual(['main', 'stable']);
@@ -484,16 +533,16 @@ describe('aw worktree naming and validation', () => {
     const repo = makeRepo('api', repoDir);
 
     const plan = buildRepoPlan(repo, 'demo', '1.2.0', 'stable');
-    expect(plan.branch).toBe('aw-version/1.2.0');
+    expect(plan.branch).toBe('aw-version/demo/1.2.0');
     expect(plan.baselineBranch).toBe('stable');
     expect(plan.worktreePath).toBe(expectedWorktreePath(repoDir, 'demo', '1.2.0', 'api'));
     expect(validateWorktreePlan(repo, 'demo', '1.2.0', 'stable')).toEqual([]);
 
     expect(validateWorktreePlan(repo, 'demo', '1.2.0', 'nope')).toEqual(['基线分支不存在：nope']);
 
-    execFileSync('git', ['-C', repoDir, 'branch', 'aw-version/1.2.0'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', repoDir, 'branch', 'aw-version/demo/1.2.0'], { stdio: 'ignore' });
     expect(validateWorktreePlan(repo, 'demo', '1.2.0', 'stable')).toEqual([
-      '任务分支已存在：aw-version/1.2.0',
+      '任务分支已存在：aw-version/demo/1.2.0',
     ]);
   });
 
@@ -557,10 +606,10 @@ describe('aw worktree creation and cleanup', () => {
     const apiState = getWorktreeState(plans[0].worktreePath);
     expect(apiState.exists).toBe(true);
     expect(apiState.isGit).toBe(true);
-    expect(apiState.branch).toBe('aw-version/1.2.0');
+    expect(apiState.branch).toBe('aw-version/demo/1.2.0');
     expect(apiState.dirty).toBe(false);
-    expect(localBranches(apiDir)).toContain('aw-version/1.2.0');
-    expect(localBranches(webDir)).toContain('aw-version/1.2.0');
+    expect(localBranches(apiDir)).toContain('aw-version/demo/1.2.0');
+    expect(localBranches(webDir)).toContain('aw-version/demo/1.2.0');
 
     const freshApiPlan = buildRepoPlan(api, 'demo', '1.3.0', 'stable');
     const badWebPlan = {
@@ -571,17 +620,17 @@ describe('aw worktree creation and cleanup', () => {
       'aw-worktrees',
     );
     expect(fs.existsSync(freshApiPlan.worktreePath)).toBe(false);
-    expect(localBranches(apiDir)).not.toContain('aw-version/1.3.0');
-    expect(localBranches(webDir)).not.toContain('aw-version/1.3.0');
+    expect(localBranches(apiDir)).not.toContain('aw-version/demo/1.3.0');
+    expect(localBranches(webDir)).not.toContain('aw-version/demo/1.3.0');
     expect(
-      listRegisteredWorktrees(apiDir).some((entry) => entry.branch === 'aw-version/1.3.0'),
+      listRegisteredWorktrees(apiDir).some((entry) => entry.branch === 'aw-version/demo/1.3.0'),
     ).toBe(false);
   });
 
   it('keeps a pre-existing branch when creation fails', () => {
     const apiDir = makeGitRepo('aw-existing-branch-api-');
     const webDir = makeGitRepo('aw-existing-branch-web-');
-    execFileSync('git', ['-C', webDir, 'branch', 'aw-version/1.2.0'], { stdio: 'ignore' });
+    execFileSync('git', ['-C', webDir, 'branch', 'aw-version/demo/1.2.0'], { stdio: 'ignore' });
     const api = makeRepo('api', apiDir);
     const web = makeRepo('web', webDir, 'frontend');
     const repos = new Map<string, RepoRecord>([
@@ -595,8 +644,8 @@ describe('aw worktree creation and cleanup', () => {
 
     expect(() => createWorktreesAtomically(repos, plans)).toThrow();
     expect(fs.existsSync(plans[0].worktreePath)).toBe(false);
-    expect(localBranches(apiDir)).not.toContain('aw-version/1.2.0');
-    expect(localBranches(webDir)).toContain('aw-version/1.2.0');
+    expect(localBranches(apiDir)).not.toContain('aw-version/demo/1.2.0');
+    expect(localBranches(webDir)).toContain('aw-version/demo/1.2.0');
   });
 
   it('rolls back worktrees after a later step fails', () => {
@@ -890,9 +939,11 @@ describe('aw task done', () => {
 
     // worktree、本地任务分支已删除
     expect(fs.existsSync(ctx.plan.worktreePath)).toBe(false);
-    expect(localBranches(ctx.repoDir)).not.toContain('aw-version/1.2.0');
+    expect(localBranches(ctx.repoDir)).not.toContain('aw-version/demo/1.2.0');
     expect(
-      listRegisteredWorktrees(ctx.repoDir).some((entry) => entry.branch === 'aw-version/1.2.0'),
+      listRegisteredWorktrees(ctx.repoDir).some(
+        (entry) => entry.branch === 'aw-version/demo/1.2.0',
+      ),
     ).toBe(false);
 
     // 元数据保留版本目录并写入合并/推送/清理字段
@@ -1164,8 +1215,8 @@ describe('aw task done', () => {
     expect(task.doneAt).toBeTruthy();
     expect(fs.existsSync(path.join(handoffTmpRoot, 'demo-handoff'))).toBe(false);
     expect(fs.existsSync(webPlan.worktreePath)).toBe(false);
-    expect(localBranches(apiDir)).not.toContain('aw-version/1.2.0');
-    expect(localBranches(webDir)).not.toContain('aw-version/1.2.0');
+    expect(localBranches(apiDir)).not.toContain('aw-version/demo/1.2.0');
+    expect(localBranches(webDir)).not.toContain('aw-version/demo/1.2.0');
   });
 
   it('can finish a task whose worktree was already cleaned by task clean', () => {
@@ -1190,7 +1241,7 @@ describe('aw task done', () => {
       handoffTmpRoot: ctx.handoffTmpRoot,
     });
     expect(result.ok).toBe(true);
-    expect(localBranches(ctx.repoDir)).not.toContain('aw-version/1.2.0');
+    expect(localBranches(ctx.repoDir)).not.toContain('aw-version/demo/1.2.0');
     expect(localBranches(ctx.repoDir)).toContain('develop');
     expect(ctx.task.doneAt).toBeTruthy();
   });
@@ -1296,7 +1347,7 @@ describe('aw status helpers', () => {
     let rows = collectTaskWorktreeRows(project, task);
     expect(rows).toHaveLength(1);
     expect(rows[0].legacy).toBe(false);
-    expect(rows[0].branch).toBe('aw-version/1.2.0');
+    expect(rows[0].branch).toBe('aw-version/demo/1.2.0');
     expect(rows[0].baselineBranch).toBe('main');
     expect(summarizeTaskWorktrees(rows)).toEqual({
       total: 1,

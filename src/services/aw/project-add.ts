@@ -5,7 +5,13 @@ import pc from 'picocolors';
 import { expandHome } from '../../utils/aw/paths';
 import { listProjectRecords, loadProjectRecord, saveProjectRecord } from '../../utils/aw/store';
 import { truncateLabel } from '../../utils/aw/text';
-import { REPO_ROLES, REPO_ROLE_LABELS, RepoRecord, RepoRole } from '../../utils/aw/types';
+import {
+  ProjectRecord,
+  REPO_ROLES,
+  REPO_ROLE_LABELS,
+  RepoRecord,
+  RepoRole,
+} from '../../utils/aw/types';
 import { requireWorkspace } from '../../utils/aw/workspace';
 import {
   branchPickerChoices,
@@ -29,6 +35,17 @@ function projectChoice(project: { id: string; displayName: string; description: 
     value: project.id,
     short: project.displayName || project.id,
   };
+}
+
+export function findRepoProjectRefs(
+  projects: ProjectRecord[],
+  repoPath: string,
+): Array<{ projectId: string; repoId: string }> {
+  return projects.flatMap((project) =>
+    project.repos
+      .filter((repo) => samePath(repo.path, repoPath))
+      .map((repo) => ({ projectId: project.id, repoId: repo.id })),
+  );
 }
 
 export default async function projectAdd(): Promise<void> {
@@ -65,10 +82,8 @@ export default async function projectAdd(): Promise<void> {
         const resolved = expandHome(value);
         if (!fs.existsSync(resolved)) return '目录不存在';
         if (!fs.statSync(resolved).isDirectory()) return '不是目录';
-        for (const project of projects) {
-          const existing = project.repos.find((repo) => samePath(repo.path, resolved));
-          if (existing) return `该仓库已登记到项目 ${project.id}（${existing.id}）`;
-        }
+        const existing = record.repos.find((repo) => samePath(repo.path, resolved));
+        if (existing) return `当前项目已登记该仓库：${existing.id}`;
         if (!isGitRepository(resolved)) return '不是 git 仓库';
         if (listLocalBranches(resolved).length === 0) return '仓库没有本地分支，至少需要一个提交';
         return true;
@@ -76,6 +91,16 @@ export default async function projectAdd(): Promise<void> {
     },
   ]);
   const repoPath = expandHome(String(repoPathInput).trim());
+  const sharedRefs = findRepoProjectRefs(projects, repoPath).filter(
+    (ref) => ref.projectId !== record.id,
+  );
+  if (sharedRefs.length > 0) {
+    console.log(
+      pc.dim(
+        `ℹ 该仓库已登记到 ${sharedRefs.map((ref) => `${ref.projectId}（${ref.repoId}）`).join('、')}，本次作为独立登记加入 ${record.id}，任务分支按项目隔离`,
+      ),
+    );
+  }
 
   const { role } = await inquirer.prompt([
     {

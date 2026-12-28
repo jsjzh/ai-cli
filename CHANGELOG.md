@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.2.24] - 2026-12-28
+
+### 功能补全
+
+- **aw 共享仓库**: `project add` 只拦截同一项目内的重复仓库路径，允许同一仓库登记到多个项目（跨项目登记时提示已有归属）；`task new` / `task add` 的任务分支从 `aw-version/<version>` 改为 `aw-version/<projectId>/<version>`，避免同一仓库在多个项目间共用分支名；旧任务继续按 `repoPlans[].branch` 里记录的原分支执行 `task done` / `task open` / `doctor`
+
+### 文档
+
+- README 同步 `project add` 跨项目登记说明与 `aw-version/<projectId>/<version>` 分支约定
+
 ## [1.2.23] - 2026-12-28
 
 ### 功能补全
