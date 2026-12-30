@@ -121,6 +121,7 @@ try { execSync('uv sync', { stdio: 'inherit' }); } catch {}
 - `task done` 完成后会自动对 workspace 做一次收尾提交：仅当 workspace 是本地 git 仓库，且范围限定为 `projects/<project>/` 与 `.aw/projects/<project>.json`（`git commit -- <pathspec>`，不会带走并行任务已暂存的改动），提交信息 `chore(aw): 完成 <project>/<version>`；绝不 push。workspace 不是 git 仓库或无改动时跳过；提交失败只告警不改变任务完成状态。之后新增的文档改动（上线准备、发布记录等）由主 Agent 继续手动 `git add/commit`。
 - `task done` 不允许基线分支为 `main` / `master`；必须合并（`git merge --no-ff`），不提供「不合并」选项。多仓库按顺序串行处理，任一仓库合并或推送失败立即停止并保留现场，不回溯已成功收尾的仓库；修复后重跑会跳过已合并/已推送/已清理的步骤。全部成功后写入 `doneAt` / `mergedAt` / `mergeCommit` / `pushedAt` / `cleanedAt`，保留版本目录与 aw 记录，仅删除 worktree 与已合并的本地任务分支（远端 `aw-version/<projectId>/<version>` 分支保留不删），并注销该任务的 Agent 登记（不停止全局 429 看护，也不会自动关闭 iTerm 分屏）。`task clean` 仅作为只清 worktree 的救援命令。
 - 429 判定口径：Codex 优先看 rollout 的 task_started/task_complete/turn_aborted 事件 + 屏幕证据；Qoder CN 看 transcript 中最近一轮之后出现的 API 错误记录 + 屏幕证据（错误超过 `maxAbortAgeSeconds` 后不再当作 429，转为 `aborted_other`）。按退避与日/轮预算自动补发续跑，不检查任务产物。
+- watchdog 通知：watchdog 的系统通知由 `~/.aw/aw.app`（通知中心显示为 **aw**，首次通知时自动生成）发送，首次使用会在系统弹窗里请求一次“允许通知”（未允许前该条通知会被系统吞掉）；点击通知会把 iTerm2 置前。applet 构建失败时回退 `osascript display notification`（此时通知会显示为「脚本编辑器」）。
 
 ### stats - 调用统计
 

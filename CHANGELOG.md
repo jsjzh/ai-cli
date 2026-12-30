@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.2.26] - 2026-12-30
+
+### BUG 修复
+
+- **aw watchdog 通知**: watchdog 系统通知改由 `~/.aw/aw.app`（首次通知时用 `osacompile` 生成，`CFBundleIdentifier=com.wireless.aw-notify`，通知中心显示为 **aw**）发送，不再被 macOS 归属到「脚本编辑器」；首次使用请求一次“允许通知”，点击通知聚焦 iTerm2；applet 构建或调用失败时回退原 `osascript display notification`
+
+### 文档
+
+- README 补充 watchdog 通知身份与点击行为说明
+
 ## [1.2.25] - 2026-12-28
 
 ### 功能补全

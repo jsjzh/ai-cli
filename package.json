@@ -1,6 +1,6 @@
 {
   "name": "cli",
-  "version": "1.2.25",
+  "version": "1.2.26",
   "description": "命令行工具集",
   "engines": {
     "node": ">=20.0.0",

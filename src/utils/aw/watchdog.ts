@@ -1,5 +1,6 @@
 import { run } from '../exec';
 import { listItermSessions, readScreen as itermReadScreen } from './iterm';
+import { sendNotifyApplet } from './notify-app';
 import { agentRuntimeId, findRuntime } from './runtimes';
 import {
   acquireLock,
@@ -32,6 +33,8 @@ export function todayStr(date: Date = new Date()): string {
 export function notify(cfg: WatchdogConfig, title: string, message: string): void {
   logEvent('notify', { title, message });
   if (!cfg.notify) return;
+  if (sendNotifyApplet(title, message)) return;
+  // 回退：osascript 的通知会被 macOS 归属到「脚本编辑器」，仅在 applet 不可用时兜底。
   const script = `display notification ${JSON.stringify(message)} with title ${JSON.stringify(title)}`;
   try {
     run('osascript', ['-e', script], { timeout: 10000 });
